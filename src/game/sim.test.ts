@@ -1,0 +1,245 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PLAYER_BASE_Z,
+  Z_LIMIT,
+  createSimState,
+  emptyInput,
+  stepSim,
+} from './sim';
+
+function makeDeterministicRng(seed = 42): () => number {
+  let s = seed;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 0xffffffff;
+  };
+}
+
+test('survives opening 2.5 seconds safely without input', () => {
+  const sim = createSimState('SOLO', 'street');
+  const rng = makeDeterministicRng(1);
+  for (let i = 0; i < 150; i++) {
+    stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+  }
+  assert.equal(sim.p1.hp, 3);
+  assert.equal(sim.finished, false);
+});
+
+test('bounded walking zone prevents players from wandering too far forward or backward', () => {
+  const sim = createSimState('LOCAL_2P', 'street');
+  const rng = makeDeterministicRng(2);
+  for (let i = 0; i < 120; i++) {
+    stepSim(
+      sim,
+      1 / 60,
+      { ...emptyInput(), mz: 1 },
+      { ...emptyInput(), mz: -1 },
+      rng
+    );
+  }
+  assert.ok(sim.p1.zOffset <= Z_LIMIT + 0.001);
+  assert.ok(sim.p2.zOffset >= -Z_LIMIT - 0.001);
+});
+
+test('holding stationary accumulates charge and releasing bumps opponent into bush trap', () => {
+  const sim = createSimState('LOCAL_2P', 'bush');
+  const rng = makeDeterministicRng(3);
+  sim.p1.x = 0.42;
+  sim.p2.x = 0.68;
+
+  // Hold still for 0.8s to accumulate charge
+  for (let i = 0; i < 48; i++) {
+    stepSim(sim, 1 / 60, { ...emptyInput(), charging: true }, emptyInput(), rng);
+  }
+  assert.ok(sim.p1.charge > 0.7, 'charge should accumulate while holding still');
+
+  // Release shoulder bump toward p2 (right)
+  stepSim(
+    sim,
+    1 / 60,
+    { ...emptyInput(), dash: { dirX: 1, dirZ: 0, power: sim.p1.charge } },
+    emptyInput(),
+    rng
+  );
+
+  // Step forward until p2 flies off into the roadside bushes
+  let sawBushFall = false;
+  for (let i = 0; i < 60; i++) {
+    stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+    if (sim.events.some((e) => e.type === 'fell_trap' && e.trap === 'bush' && e.victim === 'p2')) {
+      sawBushFall = true;
+    }
+  }
+  assert.equal(sawBushFall, true, 'p2 should fall into roadside bush trap');
+  assert.equal(sim.p2.hp, 4);
+  assert.ok(sim.p1.score > 0);
+  assert.equal(sim.p2.leafOnHead, true);
+});
+
+test('elementary-school distraction trick causes sneak-crit double knockback & score', () => {
+  const sim = createSimState('SOLO', 'paddy');
+  const rng = makeDeterministicRng(7);
+  sim.p1.x = -0.02;
+  sim.p2.x = 0.42;
+
+  // Trigger trick ("你看那邊有飛碟！")
+  stepSim(sim, 1 / 60, { ...emptyInput(), trick: true }, emptyInput(), rng);
+  assert.ok(sim.p2.distractedTimer > 1.0, 'AI should be distracted by trick');
+  assert.ok(sim.decoy !== null, 'decoy visual should spawn');
+
+  // Sneak bump while distracted
+  stepSim(
+    sim,
+    1 / 60,
+    { ...emptyInput(), dash: { dirX: 1, dirZ: 0, power: 0.9 } },
+    emptyInput(),
+    rng
+  );
+
+  let sawSneakCrit = sim.events.some((e) => e.type === 'bump' && e.sneakCrit);
+  for (let i = 0; i < 20 && !sawSneakCrit; i++) {
+    stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+    if (sim.events.some((e) => e.type === 'bump' && e.sneakCrit)) {
+      sawSneakCrit = true;
+    }
+  }
+  assert.equal(sawSneakCrit, true);
+  assert.equal(sim.p1.sneakCrits, 1);
+  assert.ok(sim.p1.score > 0);
+});
+
+test('pushing friend into an obstacle awards combo score and triggers hitstop', () => {
+  const sim = createSimState('SOLO', 'street');
+  const rng = makeDeterministicRng(9);
+  sim.p1.x = -0.3;
+  sim.p2.x = 0.45;
+  sim.p2.lastPushedBy = 'p1';
+  sim.p2.lastPushedTimer = 1.5;
+  sim.obstacles.push({
+    id: 99,
+    kind: 'pole',
+    x: 0.45,
+    z: PLAYER_BASE_Z + 0.5,
+    halfWidth: 0.14,
+    side: 1,
+    zSpeedOffset: 0,
+    hitP1: false,
+    hitP2: false,
+  });
+
+  stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+  assert.ok(sim.events.some((e) => e.type === 'hit_obstacle' && e.victim === 'p2' && e.kind === 'pole'));
+  assert.ok(sim.p1.score >= 120);
+  assert.equal(sim.p1.combo, 1);
+  assert.ok(sim.hitstop > 0);
+});
+
+test('simultaneous dashes trigger mutual clash', () => {
+  const sim = createSimState('LOCAL_2P', 'mrt');
+  const rng = makeDeterministicRng(11);
+  sim.p1.x = -0.15;
+  sim.p2.x = 0.15;
+  stepSim(
+    sim,
+    1 / 60,
+    { ...emptyInput(), dash: { dirX: 1, dirZ: 0, power: 0.8 } },
+    { ...emptyInput(), dash: { dirX: -1, dirZ: 0, power: 0.8 } },
+    rng
+  );
+  assert.ok(sim.events.some((e) => e.type === 'clash'));
+});
+
+test('2P match declares winner when opponent HP reaches zero', () => {
+  const sim = createSimState('LOCAL_2P', 'ditch');
+  const rng = makeDeterministicRng(13);
+  sim.p2.hp = 1;
+  sim.p2.x = 1.05; // beyond ditch edge
+  sim.p2.lastPushedBy = 'p1';
+  sim.p2.lastPushedTimer = 1.5;
+
+  stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+  assert.equal(sim.finished, true);
+  assert.equal(sim.winner, 'p1');
+});
+
+test('street obstacles spawn far away along realistic sidewalk edges (never randomly floating center)', () => {
+  const sim = createSimState('SOLO', 'street');
+  const rng = makeDeterministicRng(21);
+  for (let i = 0; i < 600; i++) {
+    stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+    for (const ob of sim.obstacles) {
+      assert.ok(Math.abs(ob.x) >= 0.58, `street obstacle ${ob.kind} at x=${ob.x} should hug sidewalk edge`);
+    }
+  }
+  assert.ok(sim.nextObstacleId > 4, 'should have spawned multiple obstacles over 10s');
+});
+
+test('MRT pillars align cleanly on architectural colonnade lines and commuters move smoothly', () => {
+  const sim = createSimState('SOLO', 'mrt');
+  const rng = makeDeterministicRng(33);
+  let sawPillar = false;
+  for (let i = 0; i < 600; i++) {
+    stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+    for (const ob of sim.obstacles) {
+      if (ob.kind === 'pillar') {
+        sawPillar = true;
+        const onCenterLine = Math.abs(ob.x) < 0.01;
+        const onSideColonnade = Math.abs(Math.abs(ob.x) - 0.72) < 0.06;
+        assert.ok(onCenterLine || onSideColonnade, `MRT pillar x=${ob.x} should align on colonnade`);
+      }
+    }
+  }
+  assert.equal(sawPillar, true);
+});
+
+test('crashing into obstacle pauses walking so friend laughs while victim clumsily scrambles up', () => {
+  const sim = createSimState('SOLO', 'street');
+  const rng = makeDeterministicRng(77);
+  sim.p1.x = -0.3;
+  sim.p2.x = 0.6;
+  sim.p2.lastPushedBy = 'p1';
+  sim.p2.lastPushedTimer = 1.5;
+  sim.obstacles.push({
+    id: 500,
+    kind: 'pole',
+    x: 0.6,
+    z: PLAYER_BASE_Z + 0.4,
+    halfWidth: 0.14,
+    side: 1,
+    zSpeedOffset: 0,
+    hitP1: false,
+    hitP2: false,
+  });
+
+  // Trigger obstacle hit
+  stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+  assert.ok(sim.events.some((e) => e.type === 'laugh' && e.actor === 'p1' && e.victim === 'p2'));
+  assert.ok(sim.slapstickTimer > 1.0, 'slapstick pause should activate');
+  assert.ok(sim.p1.laughTimer > 1.0, 'non-crashed friend should start laughing');
+  assert.ok(sim.p2.scrambleTimer > 1.0, 'crashed victim should sprawl and scramble up');
+
+  // Clear initial hitstop frames
+  for (let i = 0; i < 6; i++) {
+    stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+  }
+  const frozenDist = sim.distance;
+  const frozenObZ = sim.obstacles[0].z;
+
+  // During slapstick pause, forward distance and obstacles stay paused while timers tick
+  for (let i = 0; i < 40; i++) {
+    stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+  }
+  assert.equal(sim.distance, frozenDist, 'forward scroll should pause during laugh & get-up');
+  assert.equal(sim.obstacles[0].z, frozenObZ, 'obstacles should not sneak forward during comedic pause');
+  assert.equal(sim.p2.scrambleSwitchedLine, true, 'victim should switch to grumpy get-up mutter mid-scramble');
+
+  // Step through remaining pause and verify smooth resumption
+  for (let i = 0; i < 60; i++) {
+    stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+  }
+  assert.equal(sim.slapstickTimer, 0, 'comedic pause should finish cleanly');
+  assert.ok(sim.distance > frozenDist, 'walking should resume after victim stands up');
+});
+
+
