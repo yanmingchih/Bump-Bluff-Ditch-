@@ -10,7 +10,6 @@ import {
   MessageSquare,
   Volume2,
   VolumeX,
-  Users,
   Wifi,
   User,
 } from 'lucide-react';
@@ -63,9 +62,9 @@ interface SummarySnapshot {
   isNewBest: boolean;
 }
 
-const HOLD_CHARGE_MS = 155;
-const MAX_CHARGE_MS = 980;
-const DRAG_DEADZONE = 12;
+const HOLD_CHARGE_MS = 160;
+const STILL_RADIUS_PX = 8;
+const SWIPE_RELEASE_PX = 28;
 
 export default function App() {
   const [phase, setPhase] = useState<AppPhase>('title');
@@ -110,37 +109,36 @@ export default function App() {
 
   // Keyboard + Gesture input refs
   const keysRef = useRef<Set<string>>(new Set());
-  const kbChargeRef = useRef<{ p1: boolean; p2: boolean }>({ p1: false, p2: false });
-  const pendingDashRef = useRef<{ p1: DashTrigger | null; p2: DashTrigger | null }>({
-    p1: null,
-    p2: null,
-  });
-  const pendingTauntRef = useRef<{ p1: boolean; p2: boolean }>({ p1: false, p2: false });
-  const pendingTrickRef = useRef<{ p1: boolean; p2: boolean }>({ p1: false, p2: false });
+  const kbChargeRef = useRef(false);
+  const pendingDashRef = useRef<DashTrigger | null>(null);
+  const pendingTauntRef = useRef(false);
+  const pendingTrickRef = useRef(false);
 
-  // Unified mobile touch / desktop mouse gesture tracker
+  // Direct touch-on-character drag + stationary hold-to-charge tracker
   const pointerRef = useRef<{
     id: number | null;
-    startX: number;
-    startY: number;
+    grabOffsetX: number;
+    grabOffsetY: number;
+    stillX: number;
+    stillY: number;
+    stillSince: number;
     currX: number;
     currY: number;
-    startTime: number;
-    moved: boolean;
     charging: boolean;
-    mx: number;
-    mz: number;
+    targetX: number | null;
+    targetZ: number | null;
   }>({
     id: null,
-    startX: 0,
-    startY: 0,
+    grabOffsetX: 0,
+    grabOffsetY: 0,
+    stillX: 0,
+    stillY: 0,
+    stillSince: 0,
     currX: 0,
     currY: 0,
-    startTime: 0,
-    moved: false,
     charging: false,
-    mx: 0,
-    mz: 0,
+    targetX: null,
+    targetZ: null,
   });
 
   // Sync body dataset.state for accessibility & testing
@@ -166,18 +164,14 @@ export default function App() {
 
   const clearInputs = useCallback(() => {
     keysRef.current.clear();
-    kbChargeRef.current.p1 = false;
-    kbChargeRef.current.p2 = false;
-    pendingDashRef.current.p1 = null;
-    pendingDashRef.current.p2 = null;
-    pendingTauntRef.current.p1 = false;
-    pendingTauntRef.current.p2 = false;
-    pendingTrickRef.current.p1 = false;
-    pendingTrickRef.current.p2 = false;
+    kbChargeRef.current = false;
+    pendingDashRef.current = null;
+    pendingTauntRef.current = false;
+    pendingTrickRef.current = false;
     pointerRef.current.id = null;
     pointerRef.current.charging = false;
-    pointerRef.current.mx = 0;
-    pointerRef.current.mz = 0;
+    pointerRef.current.targetX = null;
+    pointerRef.current.targetZ = null;
   }, []);
 
   const syncHudIfChanged = useCallback((s: SimState) => {
@@ -342,8 +336,8 @@ export default function App() {
       onSnapshot: (snap) => {
         simRef.current = snap;
         if (snap.events.length > 0) {
-          rendererRef.current?.ingestEvents(snap.events, snap.sceneId);
           const slot = localSlotRef.current;
+          rendererRef.current?.ingestEvents(snap.events, snap.sceneId, slot);
           const combo = slot === 'p1' ? snap.p1.combo : snap.p2.combo;
           audioRef.current?.playEvents(snap.events, combo);
         }
@@ -375,61 +369,36 @@ export default function App() {
     };
   }, [finishMatch, startLocalGame, syncHudIfChanged]);
 
-  // Build PlayerInput from keyboard + touch/mouse gesture
-  const buildLocalInputs = useCallback((): { p1: PlayerInput; p2: PlayerInput } => {
+  // Build PlayerInput from touch-on-character drag + keyboard fallback
+  const buildLocalInput = useCallback((): PlayerInput => {
     const keys = keysRef.current;
     const p = pointerRef.current;
-    const m = modeRef.current;
+    const inp = emptyInput();
 
-    const p1 = emptyInput();
-    const p2 = emptyInput();
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) inp.mx -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) inp.mx += 1;
+    if (keys.has('KeyW') || keys.has('ArrowUp')) inp.mz += 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) inp.mz -= 1;
 
-    if (m === 'LOCAL_2P') {
-      // P1: WASD + Space charge/release + Q taunt + E trick
-      if (keys.has('KeyA')) p1.mx -= 1;
-      if (keys.has('KeyD')) p1.mx += 1;
-      if (keys.has('KeyW')) p1.mz += 1;
-      if (keys.has('KeyS')) p1.mz -= 1;
-      p1.charging = kbChargeRef.current.p1;
-
-      // P2: Arrows + Enter/ShiftRight charge/release + Comma taunt + Period trick
-      if (keys.has('ArrowLeft')) p2.mx -= 1;
-      if (keys.has('ArrowRight')) p2.mx += 1;
-      if (keys.has('ArrowUp')) p2.mz += 1;
-      if (keys.has('ArrowDown')) p2.mz -= 1;
-      p2.charging = kbChargeRef.current.p2;
-    } else {
-      // SOLO or ONLINE_2P: unified WASD + Arrows + Mobile/Mouse Gesture!
-      if (keys.has('KeyA') || keys.has('ArrowLeft')) p1.mx -= 1;
-      if (keys.has('KeyD') || keys.has('ArrowRight')) p1.mx += 1;
-      if (keys.has('KeyW') || keys.has('ArrowUp')) p1.mz += 1;
-      if (keys.has('KeyS') || keys.has('ArrowDown')) p1.mz -= 1;
-
-      if (p.id !== null) {
-        if (!p.charging) {
-          p1.mx = Math.max(-1, Math.min(1, p1.mx + p.mx));
-          p1.mz = Math.max(-1, Math.min(1, p1.mz + p.mz));
-        }
-        if (p.charging) p1.charging = true;
+    if (p.id !== null) {
+      if (p.charging) {
+        inp.charging = true;
+      } else if (p.targetX !== null && p.targetZ !== null) {
+        inp.targetX = p.targetX;
+        inp.targetZ = p.targetZ;
       }
-      if (kbChargeRef.current.p1) p1.charging = true;
     }
+    if (kbChargeRef.current) inp.charging = true;
 
-    p1.dash = pendingDashRef.current.p1;
-    p1.taunt = pendingTauntRef.current.p1;
-    p1.trick = pendingTrickRef.current.p1;
-    p2.dash = pendingDashRef.current.p2;
-    p2.taunt = pendingTauntRef.current.p2;
-    p2.trick = pendingTrickRef.current.p2;
+    inp.dash = pendingDashRef.current;
+    inp.taunt = pendingTauntRef.current;
+    inp.trick = pendingTrickRef.current;
 
-    pendingDashRef.current.p1 = null;
-    pendingTauntRef.current.p1 = false;
-    pendingTrickRef.current.p1 = false;
-    pendingDashRef.current.p2 = null;
-    pendingTauntRef.current.p2 = false;
-    pendingTrickRef.current.p2 = false;
+    pendingDashRef.current = null;
+    pendingTauntRef.current = false;
+    pendingTrickRef.current = false;
 
-    return { p1, p2 };
+    return inp;
   }, []);
 
   // Main low-power Canvas RAF loop (auto-sleeps when tab hidden or paused!)
@@ -463,10 +432,10 @@ export default function App() {
       const curPhase = phaseRef.current;
       const curMode = modeRef.current;
 
-      // Update pointer hold-to-charge detection
+      // Stationary hold-to-charge while holding the character (even after dragging into position!)
       const ptr = pointerRef.current;
-      if (ptr.id !== null && !ptr.moved && !ptr.charging && curPhase === 'playing') {
-        if (now - ptr.startTime >= HOLD_CHARGE_MS) {
+      if (ptr.id !== null && !ptr.charging && curPhase === 'playing') {
+        if (now - ptr.stillSince >= HOLD_CHARGE_MS) {
           ptr.charging = true;
         }
       }
@@ -488,13 +457,13 @@ export default function App() {
       }
 
       // Active gameplay!
-      const { p1, p2 } = buildLocalInputs();
+      const localInput = buildLocalInput();
       if (curMode === 'ONLINE_2P') {
-        netRef.current?.sendInput(p1);
+        netRef.current?.sendInput(localInput);
       } else {
-        stepSim(simRef.current, rawDt, p1, p2);
+        stepSim(simRef.current, rawDt, localInput, emptyInput());
         if (simRef.current.events.length > 0) {
-          renderer.ingestEvents(simRef.current.events, simRef.current.sceneId);
+          renderer.ingestEvents(simRef.current.events, simRef.current.sceneId, localSlotRef.current);
           audioRef.current?.playEvents(simRef.current.events, simRef.current.p1.combo);
         }
         syncHudIfChanged(simRef.current);
@@ -507,8 +476,8 @@ export default function App() {
         ptr.id !== null
           ? {
               active: true,
-              startX: ptr.startX,
-              startY: ptr.startY,
+              startX: ptr.stillX,
+              startY: ptr.stillY,
               currX: ptr.currX,
               currY: ptr.currY,
               charging: ptr.charging,
@@ -546,7 +515,7 @@ export default function App() {
       window.removeEventListener('resize', handleResize);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [buildLocalInputs, clearInputs, finishMatch, syncHudIfChanged]);
+  }, [buildLocalInput, clearInputs, finishMatch, syncHudIfChanged]);
 
   // Redraw one static frame when entering paused/gameover so canvas stays crisp
   useEffect(() => {
@@ -597,18 +566,12 @@ export default function App() {
       keysRef.current.add(e.code);
       if (e.repeat) return;
 
-      if (e.code === 'Space' || (modeRef.current !== 'LOCAL_2P' && e.code === 'ShiftLeft')) {
-        kbChargeRef.current.p1 = true;
-      } else if (modeRef.current === 'LOCAL_2P' && (e.code === 'Enter' || e.code === 'ShiftRight')) {
-        kbChargeRef.current.p2 = true;
+      if (e.code === 'Space' || e.code === 'ShiftLeft') {
+        kbChargeRef.current = true;
       } else if (e.code === 'KeyQ') {
-        pendingTauntRef.current.p1 = true;
+        pendingTauntRef.current = true;
       } else if (e.code === 'KeyE') {
-        pendingTrickRef.current.p1 = true;
-      } else if (modeRef.current === 'LOCAL_2P' && e.code === 'Comma') {
-        pendingTauntRef.current.p2 = true;
-      } else if (modeRef.current === 'LOCAL_2P' && e.code === 'Period') {
-        pendingTrickRef.current.p2 = true;
+        pendingTrickRef.current = true;
       }
     };
 
@@ -616,37 +579,21 @@ export default function App() {
       keysRef.current.delete(e.code);
       if (phaseRef.current !== 'playing') return;
 
-      if (e.code === 'Space' || (modeRef.current !== 'LOCAL_2P' && e.code === 'ShiftLeft')) {
-        if (kbChargeRef.current.p1) {
-          kbChargeRef.current.p1 = false;
+      if (e.code === 'Space' || e.code === 'ShiftLeft') {
+        if (kbChargeRef.current) {
+          kbChargeRef.current = false;
           const keys = keysRef.current;
           let dx = 0;
           let dz = 0;
-          if (keys.has('KeyA') || (modeRef.current !== 'LOCAL_2P' && keys.has('ArrowLeft'))) dx -= 1;
-          if (keys.has('KeyD') || (modeRef.current !== 'LOCAL_2P' && keys.has('ArrowRight'))) dx += 1;
-          if (keys.has('KeyW') || (modeRef.current !== 'LOCAL_2P' && keys.has('ArrowUp'))) dz += 1;
-          if (keys.has('KeyS') || (modeRef.current !== 'LOCAL_2P' && keys.has('ArrowDown'))) dz -= 1;
+          if (keys.has('KeyA') || keys.has('ArrowLeft')) dx -= 1;
+          if (keys.has('KeyD') || keys.has('ArrowRight')) dx += 1;
+          if (keys.has('KeyW') || keys.has('ArrowUp')) dz += 1;
+          if (keys.has('KeyS') || keys.has('ArrowDown')) dz -= 1;
           const myWalker = localSlotRef.current === 'p1' ? simRef.current.p1 : simRef.current.p2;
-          pendingDashRef.current.p1 = {
+          pendingDashRef.current = {
             dirX: dx,
             dirZ: dz,
             power: Math.max(0.42, myWalker.charge),
-          };
-        }
-      } else if (modeRef.current === 'LOCAL_2P' && (e.code === 'Enter' || e.code === 'ShiftRight')) {
-        if (kbChargeRef.current.p2) {
-          kbChargeRef.current.p2 = false;
-          const keys = keysRef.current;
-          let dx = 0;
-          let dz = 0;
-          if (keys.has('ArrowLeft')) dx -= 1;
-          if (keys.has('ArrowRight')) dx += 1;
-          if (keys.has('ArrowUp')) dz += 1;
-          if (keys.has('ArrowDown')) dz -= 1;
-          pendingDashRef.current.p2 = {
-            dirX: dx,
-            dirZ: dz,
-            power: Math.max(0.42, simRef.current.p2.charge),
           };
         }
       }
@@ -664,92 +611,123 @@ export default function App() {
     };
   }, [clearInputs, startLocalGame, toggleMute, togglePause]);
 
-  // Unified Pointer Gesture Handlers (Mobile 1-hand touch + Desktop mouse drag/hold-to-charge)
+  // Direct Press-on-Character Drag + Stationary Hold-to-Charge Handlers
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (phaseRef.current !== 'playing' || modeRef.current === 'LOCAL_2P') return;
+    if (phaseRef.current !== 'playing') return;
     audioRef.current?.unlock();
     const ptr = pointerRef.current;
-    if (ptr.id !== null) return;
+    const renderer = rendererRef.current;
+    if (ptr.id !== null || !renderer) return;
+
+    const myWalker = localSlotRef.current === 'p1' ? simRef.current.p1 : simRef.current.p2;
+    const hit = renderer.getWalkerHitTarget(myWalker);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+
+    // Require pressing on/near your character (generous thumb-friendly grab area!)
+    const insideChar =
+      Math.abs(cx - hit.sx) <= hit.radiusX + 26 &&
+      cy >= hit.topY - 24 &&
+      cy <= hit.bottomY + 26;
+
+    if (!insideChar) {
+      renderer.pulseGrabHint();
+      return;
+    }
+
     e.currentTarget.setPointerCapture(e.pointerId);
     ptr.id = e.pointerId;
-    ptr.startX = e.clientX;
-    ptr.startY = e.clientY;
-    ptr.currX = e.clientX;
-    ptr.currY = e.clientY;
-    ptr.startTime = performance.now();
-    ptr.moved = false;
+    ptr.grabOffsetX = hit.sx - cx;
+    ptr.grabOffsetY = hit.sy - cy;
+    ptr.stillX = cx;
+    ptr.stillY = cy;
+    ptr.stillSince = performance.now();
+    ptr.currX = cx;
+    ptr.currY = cy;
     ptr.charging = false;
-    ptr.mx = 0;
-    ptr.mz = 0;
+    ptr.targetX = myWalker.x;
+    ptr.targetZ = myWalker.zOffset;
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const ptr = pointerRef.current;
-    if (ptr.id !== e.pointerId) return;
-    ptr.currX = e.clientX;
-    ptr.currY = e.clientY;
-    const dx = ptr.currX - ptr.startX;
-    const dy = ptr.currY - ptr.startY;
-    const dist = Math.hypot(dx, dy);
+    const renderer = rendererRef.current;
+    if (ptr.id !== e.pointerId || !renderer) return;
 
-    if (dist > DRAG_DEADZONE) {
-      ptr.moved = true;
-      // If already charging, moving finger steers aim direction without cancelling charge until release!
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+    ptr.currX = cx;
+    ptr.currY = cy;
+
+    const dxStill = cx - ptr.stillX;
+    const dyStill = cy - ptr.stillY;
+    const distStill = Math.hypot(dxStill, dyStill);
+
+    // If already charged from holding still and player flicks decisively -> launch charged shoulder bump!
+    if (ptr.charging && distStill >= SWIPE_RELEASE_PX) {
+      const myWalker = localSlotRef.current === 'p1' ? simRef.current.p1 : simRef.current.p2;
+      pendingDashRef.current = {
+        dirX: dxStill / distStill,
+        dirZ: -dyStill / distStill,
+        power: Math.max(0.42, myWalker.charge),
+      };
+      ptr.charging = false;
+      ptr.stillX = cx;
+      ptr.stillY = cy;
+      ptr.stillSince = performance.now();
+    }
+
+    if (distStill > STILL_RADIUS_PX) {
+      // Moving finger directly glides character 1:1 across road & ~3-body-length front/back zone!
       if (!ptr.charging) {
-        const range = 52;
-        ptr.mx = Math.max(-1, Math.min(1, dx / range));
-        // Swiping up moves forward (+zOffset), swiping down backs up (-zOffset)
-        ptr.mz = Math.max(-1, Math.min(1, -dy / range));
+        ptr.stillX = cx;
+        ptr.stillY = cy;
+        ptr.stillSince = performance.now();
+        const scene = SCENES[simRef.current.sceneId];
+        const world = renderer.screenToWorld(cx + ptr.grabOffsetX, cy + ptr.grabOffsetY, scene.roadHalfWidth);
+        ptr.targetX = world.wx;
+        ptr.targetZ = world.wzOffset;
       }
-    } else if (!ptr.charging) {
-      ptr.mx = 0;
-      ptr.mz = 0;
     }
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const ptr = pointerRef.current;
     if (ptr.id !== e.pointerId) return;
-    const dx = ptr.currX - ptr.startX;
-    const dy = ptr.currY - ptr.startY;
+
+    const dx = ptr.currX - ptr.stillX;
+    const dy = ptr.currY - ptr.stillY;
     const dist = Math.hypot(dx, dy);
-    const heldMs = performance.now() - ptr.startTime;
 
     if (ptr.charging) {
-      // Release stationary charge -> powerful shoulder bump in aimed swipe dir (or auto-aim at friend)
-      const chargePower = Math.max(0.45, Math.min(1, (heldMs - HOLD_CHARGE_MS) / MAX_CHARGE_MS + 0.32));
-      pendingDashRef.current.p1 = {
-        dirX: dist > 18 ? dx / dist : 0,
-        dirZ: dist > 18 ? -dy / dist : 0,
-        power: chargePower,
-      };
-    } else if (dist > 34 && heldMs < 240) {
-      // Quick flick swipe -> nimble dodge/light shove in swipe direction!
-      pendingDashRef.current.p1 = {
-        dirX: dx / dist,
-        dirZ: -dy / dist,
-        power: 0.44,
+      const myWalker = localSlotRef.current === 'p1' ? simRef.current.p1 : simRef.current.p2;
+      pendingDashRef.current = {
+        dirX: dist > 10 ? dx / dist : 0,
+        dirZ: dist > 10 ? -dy / dist : 0,
+        power: Math.max(0.45, myWalker.charge),
       };
     }
 
     ptr.id = null;
     ptr.charging = false;
-    ptr.mx = 0;
-    ptr.mz = 0;
+    ptr.targetX = null;
+    ptr.targetZ = null;
   };
 
   const triggerTauntBtn = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.currentTarget.blur();
     audioRef.current?.unlock();
-    pendingTauntRef.current.p1 = true;
+    pendingTauntRef.current = true;
   };
 
   const triggerTrickBtn = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.currentTarget.blur();
     audioRef.current?.unlock();
-    pendingTrickRef.current.p1 = true;
+    pendingTrickRef.current = true;
   };
 
   const handleCopyInvite = () => {
@@ -912,20 +890,6 @@ export default function App() {
                   >
                     {stats.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                   </button>
-                  {mode === 'LOCAL_2P' && (
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="暫停遊戲"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        togglePause();
-                      }}
-                      className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900/85 border border-slate-700 text-white active:scale-95"
-                    >
-                      <Pause className="w-4 h-4" />
-                    </button>
-                  )}
                 </div>
               </div>
             )}
@@ -935,50 +899,46 @@ export default function App() {
           {phase === 'playing' && (
             <div className="flex items-end justify-between gap-2 pb-1">
               <div className="hidden sm:block text-xs text-slate-200 hud-stroke">
-                {mode === 'LOCAL_2P'
-                  ? 'P1: WASD移動 · Space蓄力撞 · Q嘴砲 · E騙招　｜　P2: 方向鍵 · Enter蓄力撞 · ,嘴砲 · .騙招'
-                  : '拖曳/WASD 前後左右走位 · 長按不動蓄力再滑開猛撞 · Q嘴砲 · E騙招'}
+                按住人物前後左右滑動（或 WASD）· 停住不動蓄力再滑開猛撞 · Q嘴砲 · E騙招
               </div>
               <div className="sm:hidden text-[11px] text-slate-100 hud-stroke">
-                滑動閃躲・長按不動蓄力撞人
+                按住人物滑動・停住不動蓄力猛撞
               </div>
 
-              {mode !== 'LOCAL_2P' && (
-                <div className="pointer-events-auto flex items-center gap-2">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    disabled={hud.tauntCd > 0}
-                    onClick={triggerTauntBtn}
-                    className={`flex h-12 min-w-[68px] items-center justify-center gap-1.5 rounded-2xl border-2 px-3 text-sm font-bold transition-transform active:scale-95 ${
-                      hud.tauntCd > 0
-                        ? 'border-slate-700 bg-slate-900/75 text-slate-400'
-                        : 'border-slate-950 bg-white text-slate-950'
-                    }`}
-                  >
-                    <MessageSquare className="w-4 h-4 shrink-0" />
-                    <span className="whitespace-nowrap">
-                      {hud.tauntCd > 0 ? `${hud.tauntCd.toFixed(0)}s` : '嘴砲'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    disabled={hud.trickCd > 0}
-                    onClick={triggerTrickBtn}
-                    className={`flex h-12 min-w-[80px] items-center justify-center gap-1.5 rounded-2xl border-2 px-3 text-sm font-bold transition-transform active:scale-95 ${
-                      hud.trickCd > 0
-                        ? 'border-slate-700 bg-slate-900/75 text-slate-400'
-                        : 'border-slate-950 bg-amber-400 text-slate-950'
-                    }`}
-                  >
-                    <Sparkles className="w-4 h-4 shrink-0" />
-                    <span className="whitespace-nowrap">
-                      {hud.trickCd > 0 ? `${hud.trickCd.toFixed(1)}s` : '騙招'}
-                    </span>
-                  </button>
-                </div>
-              )}
+              <div className="pointer-events-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={hud.tauntCd > 0}
+                  onClick={triggerTauntBtn}
+                  className={`flex h-12 min-w-[68px] items-center justify-center gap-1.5 rounded-2xl border-2 px-3 text-sm font-bold transition-transform active:scale-95 ${
+                    hud.tauntCd > 0
+                      ? 'border-slate-700 bg-slate-900/75 text-slate-400'
+                      : 'border-slate-950 bg-white text-slate-950'
+                  }`}
+                >
+                  <MessageSquare className="w-4 h-4 shrink-0" />
+                  <span className="whitespace-nowrap">
+                    {hud.tauntCd > 0 ? `${hud.tauntCd.toFixed(0)}s` : '嘴砲'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={hud.trickCd > 0}
+                  onClick={triggerTrickBtn}
+                  className={`flex h-12 min-w-[80px] items-center justify-center gap-1.5 rounded-2xl border-2 px-3 text-sm font-bold transition-transform active:scale-95 ${
+                    hud.trickCd > 0
+                      ? 'border-slate-700 bg-slate-900/75 text-slate-400'
+                      : 'border-slate-950 bg-amber-400 text-slate-950'
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span className="whitespace-nowrap">
+                    {hud.trickCd > 0 ? `${hud.trickCd.toFixed(1)}s` : '騙招'}
+                  </span>
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -1045,8 +1005,8 @@ export default function App() {
 
           {/* Bottom Focused Control Deck (Thumb-Zone Friendly on Mobile, Compact on Desktop) */}
           <div className="max-w-3xl w-full mx-auto flex flex-col gap-3">
-            {/* Mode Switcher (3 modes) */}
-            <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-slate-950/90 p-1.5 border border-slate-800">
+            {/* Mode Switcher (Mobile-focused: Solo & Online 2P) */}
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-950/90 p-1.5 border border-slate-800">
               <button
                 type="button"
                 onClick={() => {
@@ -1075,24 +1035,7 @@ export default function App() {
                 }`}
               >
                 <Wifi className="w-4 h-4 shrink-0" />
-                <span>線上連線</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('LOCAL_2P');
-                  setNetError('');
-                  if (roomInfo) {
-                    netRef.current?.leave();
-                    setRoomInfo(null);
-                  }
-                }}
-                className={`flex h-11 items-center justify-center gap-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition-colors ${
-                  mode === 'LOCAL_2P' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <Users className="w-4 h-4 shrink-0" />
-                <span>同機雙人</span>
+                <span>線上雙人連線</span>
               </button>
             </div>
 
@@ -1218,15 +1161,13 @@ export default function App() {
                 className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl border-2 border-slate-950 bg-amber-400 text-lg font-black text-slate-950 transition-transform active:scale-[0.98]"
               >
                 <Play className="w-5 h-5 fill-slate-950" />
-                <span>{mode === 'SOLO' ? '開始放學互擠' : '開始同機雙人對戰'}</span>
+                <span>開始放學互擠</span>
               </button>
             )}
 
             {/* Flat borderless single-line control hint */}
             <p className="text-center text-xs text-slate-300 hud-stroke truncate">
-              {mode === 'LOCAL_2P'
-                ? 'P1：WASD + Space撞 + Q/E　·　P2：方向鍵 + Enter撞 + ,/.'
-                : '滑動前後左右閃躲 · 長按不動蓄力猛撞 · 嘴砲與飛碟騙招'}
+              按住人物前後左右滑動 · 停住不動蓄力猛撞 · 嘴砲與飛碟騙招
             </p>
           </div>
         </div>

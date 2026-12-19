@@ -11,7 +11,7 @@ import {
   type TrickKind,
 } from './scenes';
 
-export type GameMode = 'SOLO' | 'LOCAL_2P' | 'ONLINE_2P';
+export type GameMode = 'SOLO' | 'ONLINE_2P';
 export type PlayerSlot = 'p1' | 'p2';
 export type FallType = 'none' | 'bump' | 'bush' | 'paddy' | 'ditch' | 'curb' | 'mrt_wall';
 
@@ -24,6 +24,8 @@ export interface DashTrigger {
 export interface PlayerInput {
   mx: number; // -1..1 horizontal move intent
   mz: number; // -1..1 forward(+)/backward(-) move intent within bounded zone
+  targetX?: number | null; // direct touch-on-character drag target X (world coords)
+  targetZ?: number | null; // direct touch-on-character drag target zOffset (world coords)
   charging: boolean; // holding stationary to accumulate shoulder-bump power
   dash: DashTrigger | null; // one-shot dash/shoulder-bump impulse
   taunt: boolean; // one-shot trash talk bubble
@@ -71,6 +73,7 @@ export interface WalkerState {
   sneakCrits: number;
   leafOnHead: boolean;
   muddyTimer: number;
+  injuryMarks: number; // 0..3 cumulative realistic bruises / adhesive bandages after crashes
   laughTimer: number; // pointing & laughing when opponent crashes
   scrambleTimer: number; // sprawled on ground & clumsily getting back up
   scrambleSide: -1 | 1;
@@ -130,10 +133,10 @@ export interface SimState {
   events: SimEvent[];
 }
 
-export const PLAYER_BASE_Z = 10;
+export const PLAYER_BASE_Z = 10.8;
 export const SPAWN_Z = 142;
-export const Z_LIMIT = 1.85; // bounded forward/backward walking zone ("不能走太遠")
-export const MAX_Z_GAP = 2.4; // soft tether keeping both friends walking together
+export const Z_LIMIT = 2.85; // ~3 body lengths bounded forward/backward walking zone
+export const MAX_Z_GAP = 3.8; // soft tether keeping both friends within the same stretch
 export const BODY_RADIUS_X = 0.16;
 export const BODY_RADIUS_Z = 0.95;
 
@@ -192,6 +195,7 @@ function createWalker(id: PlayerSlot, mode: GameMode): WalkerState {
     sneakCrits: 0,
     leafOnHead: false,
     muddyTimer: 0,
+    injuryMarks: 0,
     laughTimer: 0,
     scrambleTimer: 0,
     scrambleSide: 1,
@@ -559,22 +563,42 @@ function applyWalkerAction(
     state.events.push({ type: 'dash', actor: w.id, power });
   }
 
-  // Standard 4-way movement (slowed slightly while charging)
+  // Movement: direct finger-on-character 1:1 follow OR 4-way keyboard/AI velocity
+  const hasDirectTarget =
+    input.targetX !== undefined &&
+    input.targetX !== null &&
+    input.targetZ !== undefined &&
+    input.targetZ !== null &&
+    !input.charging &&
+    w.dashActiveTimer <= 0;
+
   if (w.stunTimer <= 0) {
-    const moveScale = input.charging ? 0.35 : 1.0;
-    const accelX = 9.2 * moveScale;
-    const accelZ = 10.5 * moveScale;
-    w.vx += clamp(input.mx, -1, 1) * accelX * dt;
-    w.vz += clamp(input.mz, -1, 1) * accelZ * dt;
+    if (hasDirectTarget) {
+      const tx = input.targetX as number;
+      const tz = clamp(input.targetZ as number, -Z_LIMIT, Z_LIMIT);
+      const desiredVx = clamp((tx - w.x) * 14.5, -5.8, 5.8);
+      const desiredVz = clamp((tz - w.zOffset) * 14.5, -6.4, 6.4);
+      const blend = Math.min(1, dt * 22);
+      w.vx += (desiredVx - w.vx) * blend;
+      w.vz += (desiredVz - w.vz) * blend;
+    } else {
+      const moveScale = input.charging ? 0.18 : 1.0;
+      const accelX = 9.2 * moveScale;
+      const accelZ = 11.2 * moveScale;
+      w.vx += clamp(input.mx, -1, 1) * accelX * dt;
+      w.vz += clamp(input.mz, -1, 1) * accelZ * dt;
+    }
   }
 
-  // Gentle rubber-band spring back toward zOffset=0 so players stay side-by-side
-  const springForce = -w.zOffset * 1.35;
-  w.vz += springForce * dt;
+  // Gentle rubber-band spring only when NOT actively dragging or steering front/back
+  if (!hasDirectTarget && Math.abs(input.mz) < 0.05) {
+    const springForce = -w.zOffset * 0.42;
+    w.vz += springForce * dt;
+  }
 
   // Friction damping
-  const dampX = Math.pow(0.0022, dt);
-  const dampZ = Math.pow(0.0018, dt);
+  const dampX = Math.pow(hasDirectTarget ? 0.08 : 0.0022, dt);
+  const dampZ = Math.pow(hasDirectTarget ? 0.08 : 0.0018, dt);
   w.vx *= dampX;
   w.vz *= dampZ;
 
@@ -582,7 +606,7 @@ function applyWalkerAction(
   w.x += w.vx * dt;
   w.zOffset += w.vz * dt;
 
-  // Strict bounded walking zone ("不能走太遠")
+  // Strict bounded walking zone (~3 body lengths front/back)
   if (w.zOffset > Z_LIMIT) {
     w.zOffset = Z_LIMIT;
     if (w.vz > 0) w.vz = -w.vz * 0.25;
@@ -877,6 +901,7 @@ function checkObstacleCollisions(state: SimState, rng: () => number): void {
         w.combo = 0;
         w.comboTimer = 0;
         w.aiTelegraphTimer = 0;
+        w.injuryMarks = Math.min(3, w.injuryMarks + 1);
         setSpeech(w, pick(spec.hitLines, rng), 2.1);
 
         let pts = 0;

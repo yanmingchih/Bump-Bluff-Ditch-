@@ -112,8 +112,10 @@ export class OnlineClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const mx = Math.round(inp.mx * 10) / 10;
     const mz = Math.round(inp.mz * 10) / 10;
+    const tx = inp.targetX != null ? Math.round(inp.targetX * 20) / 20 : null;
+    const tz = inp.targetZ != null ? Math.round(inp.targetZ * 20) / 20 : null;
     const hasOneShot = Boolean(inp.dash || inp.taunt || inp.trick);
-    const key = `${mx}|${mz}|${inp.charging ? 1 : 0}`;
+    const key = `${mx}|${mz}|${tx ?? ''}|${tz ?? ''}|${inp.charging ? 1 : 0}`;
     if (!hasOneShot && key === this.lastSentKey) return;
     this.lastSentKey = key;
 
@@ -121,6 +123,8 @@ export class OnlineClient {
       type: 'player:input',
       mx,
       mz,
+      tx,
+      tz,
       ch: inp.charging,
       dash: inp.dash,
       taunt: inp.taunt,

@@ -281,6 +281,8 @@ async function startServer() {
         const target = mySlot === 'p1' ? myRoom.in1 : myRoom.in2;
         target.mx = clampNum(msg.mx, -1, 1);
         target.mz = clampNum(msg.mz, -1, 1);
+        target.targetX = typeof msg.tx === 'number' && Number.isFinite(msg.tx) ? clampNum(msg.tx, -1.5, 1.5) : null;
+        target.targetZ = typeof msg.tz === 'number' && Number.isFinite(msg.tz) ? clampNum(msg.tz, -3.2, 3.2) : null;
         target.charging = Boolean(msg.ch);
         const dash = parseDash(msg.dash);
         if (dash) target.dash = dash;
@@ -296,9 +298,66 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      plugins: [
+        {
+          name: 'strip-vite-client-no-hmr',
+          transformIndexHtml: {
+            order: 'post',
+            handler(html: string) {
+              return html.replace(/<script[^>]*src="\/@vite\/client"[^>]*><\/script>\s*/g, '');
+            },
+          },
+        },
+      ],
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
+
+    // Prevent module imports of /@vite/client from opening a failing HMR WebSocket
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript').send(`
+const sheets = new Map();
+export function updateStyle(id, content) {
+  let style = sheets.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheets.set(id, style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheets.get(id);
+  if (style) {
+    style.remove();
+    sheets.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) { return url; }
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');

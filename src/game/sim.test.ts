@@ -27,7 +27,7 @@ test('survives opening 2.5 seconds safely without input', () => {
 });
 
 test('bounded walking zone prevents players from wandering too far forward or backward', () => {
-  const sim = createSimState('LOCAL_2P', 'street');
+  const sim = createSimState('ONLINE_2P', 'street');
   const rng = makeDeterministicRng(2);
   for (let i = 0; i < 120; i++) {
     stepSim(
@@ -43,7 +43,7 @@ test('bounded walking zone prevents players from wandering too far forward or ba
 });
 
 test('holding stationary accumulates charge and releasing bumps opponent into bush trap', () => {
-  const sim = createSimState('LOCAL_2P', 'bush');
+  const sim = createSimState('ONLINE_2P', 'bush');
   const rng = makeDeterministicRng(3);
   sim.p1.x = 0.42;
   sim.p2.x = 0.68;
@@ -136,7 +136,7 @@ test('pushing friend into an obstacle awards combo score and triggers hitstop', 
 });
 
 test('simultaneous dashes trigger mutual clash', () => {
-  const sim = createSimState('LOCAL_2P', 'mrt');
+  const sim = createSimState('ONLINE_2P', 'mrt');
   const rng = makeDeterministicRng(11);
   sim.p1.x = -0.15;
   sim.p2.x = 0.15;
@@ -151,7 +151,7 @@ test('simultaneous dashes trigger mutual clash', () => {
 });
 
 test('2P match declares winner when opponent HP reaches zero', () => {
-  const sim = createSimState('LOCAL_2P', 'ditch');
+  const sim = createSimState('ONLINE_2P', 'ditch');
   const rng = makeDeterministicRng(13);
   sim.p2.hp = 1;
   sim.p2.x = 1.05; // beyond ditch edge
@@ -241,5 +241,27 @@ test('crashing into obstacle pauses walking so friend laughs while victim clumsi
   assert.equal(sim.slapstickTimer, 0, 'comedic pause should finish cleanly');
   assert.ok(sim.distance > frozenDist, 'walking should resume after victim stands up');
 });
+
+test('direct drag-on-character tracks target across ~3 body lengths and charges when held still', () => {
+  const sim = createSimState('SOLO', 'street');
+  const rng = makeDeterministicRng(88);
+
+  assert.ok(Z_LIMIT >= 2.7 && Z_LIMIT <= 3.1, 'front/back limit should span ~3 body lengths');
+
+  // Drag character directly forward-right to (0.35, +2.4)
+  for (let i = 0; i < 45; i++) {
+    stepSim(sim, 1 / 60, { ...emptyInput(), targetX: 0.35, targetZ: 2.4 }, emptyInput(), rng);
+  }
+  assert.ok(Math.abs(sim.p1.x - 0.35) < 0.08, `expected p1.x near 0.35, got ${sim.p1.x}`);
+  assert.ok(sim.p1.zOffset > 2.1 && sim.p1.zOffset <= Z_LIMIT, `expected p1.zOffset near 2.4, got ${sim.p1.zOffset}`);
+
+  // Hold stationary to accumulate charge without drifting
+  const xBeforeCharge = sim.p1.x;
+  for (let i = 0; i < 45; i++) {
+    stepSim(sim, 1 / 60, { ...emptyInput(), charging: true, targetX: xBeforeCharge, targetZ: sim.p1.zOffset }, emptyInput(), rng);
+  }
+  assert.ok(sim.p1.charge > 0.65, 'holding still on character should accumulate charge');
+});
+
 
 
