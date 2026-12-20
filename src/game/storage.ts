@@ -1,3 +1,5 @@
+import type { AiDifficulty } from './sim';
+
 const STORAGE_KEY = 'afterschool_bump_v1';
 
 export interface SavedStats {
@@ -5,6 +7,7 @@ export interface SavedStats {
   bestCombo: number;
   totalPranks: number;
   muted: boolean;
+  aiDifficulty: AiDifficulty;
 }
 
 const DEFAULT_STATS: SavedStats = {
@@ -12,6 +15,7 @@ const DEFAULT_STATS: SavedStats = {
   bestCombo: 0,
   totalPranks: 0,
   muted: false,
+  aiDifficulty: 'balanced',
 };
 
 export function loadStats(): SavedStats {
@@ -19,11 +23,16 @@ export function loadStats(): SavedStats {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_STATS };
     const parsed = JSON.parse(raw) as Partial<SavedStats>;
+    const aiDifficulty: AiDifficulty =
+      parsed.aiDifficulty === 'dumb' || parsed.aiDifficulty === 'balanced' || parsed.aiDifficulty === 'pro'
+        ? parsed.aiDifficulty
+        : 'balanced';
     return {
       bestScore: typeof parsed.bestScore === 'number' ? parsed.bestScore : 0,
       bestCombo: typeof parsed.bestCombo === 'number' ? parsed.bestCombo : 0,
       totalPranks: typeof parsed.totalPranks === 'number' ? parsed.totalPranks : 0,
       muted: Boolean(parsed.muted),
+      aiDifficulty,
     };
   } catch {
     return { ...DEFAULT_STATS };

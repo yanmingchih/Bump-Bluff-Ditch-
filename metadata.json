@@ -2,5 +2,7 @@
   "name": "放學擠起來",
   "description": "台灣放學街頭解壓與雙人連線互擠小遊戲：單手滑動走位、長按蓄力肩撞、互噴垃圾話與飛碟騙招偷撞，在五大台灣場景把損友擠進草叢、稻田與大水溝！",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

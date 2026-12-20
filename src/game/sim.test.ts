@@ -263,5 +263,87 @@ test('direct drag-on-character tracks target across ~3 body lengths and charges 
   assert.ok(sim.p1.charge > 0.65, 'holding still on character should accumulate charge');
 });
 
+test('3 AI difficulties behave distinctly: dumb takes extra knockback with 0 grudge; pro dodges & shoves back', () => {
+  // Dumb AI: takes bigger knockback and never builds grudge
+  const dumbSim = createSimState('SOLO', 'street', 'dumb');
+  const rng1 = makeDeterministicRng(101);
+  dumbSim.p1.x = 0.0;
+  dumbSim.p2.x = 0.25;
+  stepSim(dumbSim, 1 / 60, { ...emptyInput(), dash: { dirX: 1, dirZ: 0, power: 0.8 } }, emptyInput(), rng1);
+  for (let i = 0; i < 10; i++) stepSim(dumbSim, 1 / 60, emptyInput(), emptyInput(), rng1);
+  assert.equal(dumbSim.p2.grudge, 0, 'dumb classmate should stay happy and never build grudge');
+
+  // Pro AI: reactively dodges when player charges right next to them, and builds grudge quickly
+  const proSim = createSimState('SOLO', 'street', 'pro');
+  const rng2 = makeDeterministicRng(102);
+  proSim.p1.x = 0.0;
+  proSim.p2.x = 0.36;
+  proSim.p1.charge = 0.7;
+  let proEvadedOrShoved = false;
+  for (let i = 0; i < 15; i++) {
+    stepSim(proSim, 1 / 60, { ...emptyInput(), charging: true }, emptyInput(), rng2);
+    if (proSim.p2.dashActiveTimer > 0 || proSim.p2.aiTelegraphTimer > 0 || proSim.p2.aiDodgeCooldown > 0) {
+      proEvadedOrShoved = true;
+      break;
+    }
+  }
+  assert.equal(proEvadedOrShoved, true, 'pro AI should reactively dodge or telegraph a counter-shove');
+});
+
+test('ditch fall triggers soaked wetTimer while paddy fall triggers heavy muddyTimer + wetTimer', () => {
+  const ditchSim = createSimState('SOLO', 'ditch', 'dumb');
+  const rng1 = makeDeterministicRng(201);
+  ditchSim.p2.x = 1.05;
+  stepSim(ditchSim, 1 / 60, emptyInput(), emptyInput(), rng1);
+  assert.ok(ditchSim.p2.wetTimer >= 7.5, 'ditch trap should soak victim head-to-toe');
+
+  const paddySim = createSimState('SOLO', 'paddy', 'dumb');
+  const rng2 = makeDeterministicRng(202);
+  paddySim.p2.x = 1.05;
+  stepSim(paddySim, 1 / 60, emptyInput(), emptyInput(), rng2);
+  assert.ok(paddySim.p2.muddyTimer >= 8.0, 'paddy trap should plaster victim in thick mud');
+  assert.ok(paddySim.p2.wetTimer >= 4.5, 'paddy trap should also make victim wet');
+});
+
+test('strengthened balanced AI counter-shoves at grudge >= 80 and steers clear of oncoming obstacles', () => {
+  const sim = createSimState('SOLO', 'paddy', 'balanced');
+  const rng = makeDeterministicRng(303);
+  sim.p1.x = -0.15;
+  sim.p2.x = 0.35;
+  sim.p2.grudge = 82;
+
+  stepSim(sim, 1 / 60, emptyInput(), emptyInput(), rng);
+  assert.ok(
+    sim.p2.aiTelegraphTimer > 0 && sim.p2.aiTelegraphTimer <= 0.5,
+    'balanced AI should quickly telegraph counter-shove at grudge >= 80'
+  );
+
+  const steerSim = createSimState('SOLO', 'paddy', 'balanced');
+  steerSim.p1.x = -0.5;
+  steerSim.p2.x = 0.55;
+  steerSim.obstacles = [
+    {
+      id: 900,
+      kind: 'pole',
+      x: 0.55,
+      z: PLAYER_BASE_Z + 20,
+      halfWidth: 0.16,
+      side: 1,
+      zSpeedOffset: 0,
+      hitP1: false,
+      hitP2: false,
+    },
+  ];
+  const startX = steerSim.p2.x;
+  for (let i = 0; i < 20; i++) {
+    stepSim(steerSim, 1 / 60, emptyInput(), emptyInput(), rng);
+  }
+  assert.ok(
+    steerSim.p2.x < startX - 0.12,
+    `balanced AI should actively steer away from oncoming pole (start=${startX}, now=${steerSim.p2.x})`
+  );
+});
+
+
 
 

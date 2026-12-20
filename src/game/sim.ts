@@ -9,11 +9,46 @@ import {
   type SceneId,
   type TrapKind,
   type TrickKind,
-} from './scenes';
+} from './scenes.ts';
 
 export type GameMode = 'SOLO' | 'ONLINE_2P';
+export type AiDifficulty = 'dumb' | 'balanced' | 'pro';
 export type PlayerSlot = 'p1' | 'p2';
 export type FallType = 'none' | 'bump' | 'bush' | 'paddy' | 'ditch' | 'curb' | 'mrt_wall';
+
+export interface AiDifficultyMeta {
+  id: AiDifficulty;
+  label: string;
+  shortTag: string;
+  walkerName: string;
+}
+
+export const AI_DIFFICULTIES: readonly AiDifficultyMeta[] = [
+  { id: 'dumb', label: '呆呆同學', shortTag: '隨便撞・純開心', walkerName: '呆呆阿豪' },
+  { id: 'balanced', label: '實力差不多', shortTag: '經典損友', walkerName: '損友阿豪' },
+  { id: 'pro', label: '街頭擠王', shortTag: '超會撞又會躲', walkerName: '擠王阿豪' },
+] as const;
+
+export const AI_DIFFICULTY_MAP: Record<AiDifficulty, AiDifficultyMeta> = {
+  dumb: AI_DIFFICULTIES[0],
+  balanced: AI_DIFFICULTIES[1],
+  pro: AI_DIFFICULTIES[2],
+};
+
+const DUMB_AI_LINES = [
+  '欸今天營養午餐吃啥？',
+  '那朵雲好像雞排喔～',
+  '剛剛是不是有風吹過來？',
+  '欸你鞋帶好像很帥耶',
+  '哈哈我又撞到了喔？',
+];
+
+const PRO_AI_LINES = [
+  '太慢了啦！閃過！',
+  '換你去親電線桿吧！',
+  '破綻百出喔兄弟！',
+  '抓到你卡位了！',
+];
 
 export interface DashTrigger {
   dirX: number;
@@ -72,12 +107,15 @@ export interface WalkerState {
   trapsCaused: number;
   sneakCrits: number;
   leafOnHead: boolean;
-  muddyTimer: number;
+  wetTimer: number; // soaked wet after ditch / paddy splash
+  muddyTimer: number; // plastered in thick rice-paddy mud
   injuryMarks: number; // 0..3 cumulative realistic bruises / adhesive bandages after crashes
   laughTimer: number; // pointing & laughing when opponent crashes
   scrambleTimer: number; // sprawled on ground & clumsily getting back up
   scrambleSide: -1 | 1;
   scrambleSwitchedLine: boolean;
+  aiDodgeCooldown: number; // reactive sidestep cooldown for pro AI
+  aiAggroTimer: number; // flank attack cooldown for pro AI
 }
 
 export interface ObstacleEntity {
@@ -117,6 +155,7 @@ export type SimEvent =
 export interface SimState {
   mode: GameMode;
   sceneId: SceneId;
+  aiDifficulty: AiDifficulty;
   elapsed: number;
   distance: number;
   speed: number;
@@ -151,12 +190,12 @@ export function emptyInput(): PlayerInput {
   return { mx: 0, mz: 0, charging: false, dash: null, taunt: false, trick: false };
 }
 
-function createWalker(id: PlayerSlot, mode: GameMode): WalkerState {
+function createWalker(id: PlayerSlot, mode: GameMode, aiDifficulty: AiDifficulty = 'balanced'): WalkerState {
   const isSolo = mode === 'SOLO';
   const maxHp = isSolo ? (id === 'p1' ? 3 : 999) : 5;
   return {
     id,
-    name: id === 'p1' ? (isSolo ? '你' : 'P1') : (isSolo ? '損友阿豪' : 'P2'),
+    name: id === 'p1' ? (isSolo ? '你' : 'P1') : (isSolo ? AI_DIFFICULTY_MAP[aiDifficulty].walkerName : 'P2'),
     x: id === 'p1' ? -0.28 : 0.28,
     zOffset: 0,
     vx: 0,
@@ -194,12 +233,15 @@ function createWalker(id: PlayerSlot, mode: GameMode): WalkerState {
     trapsCaused: 0,
     sneakCrits: 0,
     leafOnHead: false,
+    wetTimer: 0,
     muddyTimer: 0,
     injuryMarks: 0,
     laughTimer: 0,
     scrambleTimer: 0,
     scrambleSide: 1,
     scrambleSwitchedLine: false,
+    aiDodgeCooldown: 0,
+    aiAggroTimer: 1.6,
   };
 }
 
@@ -260,11 +302,16 @@ function seedDistantLandmarks(sceneId: SceneId): ObstacleEntity[] {
   ];
 }
 
-export function createSimState(mode: GameMode, sceneId: SceneId): SimState {
+export function createSimState(
+  mode: GameMode,
+  sceneId: SceneId,
+  aiDifficulty: AiDifficulty = 'balanced'
+): SimState {
   const initialObstacles = seedDistantLandmarks(sceneId);
   return {
     mode,
     sceneId,
+    aiDifficulty,
     elapsed: 0,
     distance: 0,
     speed: 13.5,
@@ -274,8 +321,8 @@ export function createSimState(mode: GameMode, sceneId: SceneId): SimState {
     spawnTimer: SAFE_OPENING_SECONDS,
     finished: false,
     winner: null,
-    p1: createWalker('p1', mode),
-    p2: createWalker('p2', mode),
+    p1: createWalker('p1', mode, aiDifficulty),
+    p2: createWalker('p2', mode, aiDifficulty),
     obstacles: initialObstacles,
     decoy: null,
     events: [],
@@ -355,7 +402,11 @@ function computeAiInput(state: SimState, dt: number, rng: () => number): PlayerI
   const ai = state.p2;
   const player = state.p1;
   const scene = SCENES[state.sceneId];
+  const diff = state.aiDifficulty;
   const inp = emptyInput();
+
+  if (ai.aiDodgeCooldown > 0) ai.aiDodgeCooldown = Math.max(0, ai.aiDodgeCooldown - dt);
+  if (ai.aiAggroTimer > 0) ai.aiAggroTimer = Math.max(0, ai.aiAggroTimer - dt);
 
   if (ai.fallTimer > 0 || ai.stunTimer > 0) return inp;
 
@@ -364,72 +415,181 @@ function computeAiInput(state: SimState, dt: number, rng: () => number): PlayerI
     return inp;
   }
 
-  // If AI is telegraphing a grudge counter-shove
+  // --- 1. Active telegraph windup -> launch shoulder bump ---
   if (ai.aiTelegraphTimer > 0) {
     ai.aiTelegraphTimer -= dt;
     inp.charging = true;
-    // Track player's Z slightly while winding up
     const dz = player.zOffset - ai.zOffset;
-    if (Math.abs(dz) > 0.25) inp.mz = clamp(dz, -0.5, 0.5);
+    if (Math.abs(dz) > 0.2) {
+      inp.mz = clamp(dz * (diff === 'pro' ? 1.15 : 0.82), -0.82, 0.82);
+    }
     if (ai.aiTelegraphTimer <= 0) {
       const dirX = player.x >= ai.x ? 1 : -1;
-      const dirZ = clamp((player.zOffset - ai.zOffset) * 0.4, -0.5, 0.5);
+      const dirZ = clamp((player.zOffset - ai.zOffset) * 0.45, -0.5, 0.5);
       inp.charging = false;
-      inp.dash = { dirX, dirZ, power: 0.82 };
+      inp.dash = {
+        dirX,
+        dirZ,
+        power: diff === 'pro' ? 0.94 : diff === 'dumb' ? 0.34 : 0.86,
+      };
       ai.grudge = 0;
-      setSpeech(ai, '換我擠你了喔！！', 1.8);
+      ai.aiAggroTimer = diff === 'pro' ? 1.55 : 2.3;
+      setSpeech(ai, diff === 'pro' ? pick(PRO_AI_LINES, rng) : '換我擠你了喔！！', 1.7);
     }
     return inp;
   }
 
-  // Trigger grudge counter-shove if meter full and reasonably close
-  if (ai.grudge >= 100 && ai.dashCooldown <= 0 && Math.abs(ai.x - player.x) < 0.72) {
-    ai.aiTelegraphTimer = 0.62; // clear 0.62s windup telegraph!
-    setSpeech(ai, '受不了了！看我反擠！', 1.5);
+  const aiZ = PLAYER_BASE_Z + ai.zOffset;
+  const distX = Math.abs(ai.x - player.x);
+  const distZ = Math.abs(ai.zOffset - player.zOffset);
+
+  // --- 2. DUMB AI ("呆呆同學": 隨便你撞，純開心!) ---
+  if (diff === 'dumb') {
+    if (ai.speechTimer <= 0 && rng() < dt * 0.24) {
+      setSpeech(ai, pick(DUMB_AI_LINES, rng), 2.1);
+    }
+    // Happily strolls right alongside you and leans lazily toward outer edge traps so bumping feels effortless!
+    const preferredSide = ai.x >= player.x ? 1 : -1;
+    const targetX = clamp(
+      player.x + preferredSide * 0.4,
+      -scene.roadHalfWidth * 0.86,
+      scene.roadHalfWidth * 0.86
+    );
+    const dx = targetX - ai.x;
+    if (Math.abs(dx) > 0.08) {
+      inp.mx = clamp(dx * 0.85, -0.32, 0.32);
+    }
+    const dzTarget = clamp(player.zOffset * 0.65 - ai.zOffset, -0.32, 0.32);
+    if (Math.abs(dzTarget) > 0.14) inp.mz = dzTarget;
     return inp;
   }
 
+  // --- 3. PRO AI ("街頭擠王": 超會撞又會躲!) ---
+  if (diff === 'pro') {
+    // 3a. Reactive dodge when player is charging or dashing straight at AI!
+    const playerThreat =
+      (player.dashActiveTimer > 0 && distX < 0.72 && distZ < 1.25) ||
+      (player.charge > 0.42 && distX < 0.62 && distZ < 1.15);
+
+    if (playerThreat && ai.aiDodgeCooldown <= 0 && ai.dashCooldown <= 0 && rng() < 0.72) {
+      // Sidestep backward/forward out of the shoulder-bump lane + pivot toward center!
+      const evadeZ = ai.zOffset > 0 ? -1 : 1;
+      const evadeX = Math.abs(ai.x) > scene.roadHalfWidth * 0.55 ? -Math.sign(ai.x) : (ai.x >= player.x ? 0.45 : -0.45);
+      inp.dash = { dirX: evadeX, dirZ: evadeZ, power: 0.56 };
+      ai.aiDodgeCooldown = 1.65;
+      setSpeech(ai, '太慢了啦！閃過！', 1.4);
+      return inp;
+    }
+
+    // 3b. Occasionally pulls an elementary-school distraction trick back on the player!
+    if (ai.trickCooldown <= 0 && distX < 0.85 && player.distractedTimer <= 0 && rng() < dt * 0.12) {
+      inp.trick = true;
+    }
+
+    // 3c. Aggressive flank & grudge shoulder-bump when player is close or near an edge/obstacle!
+    const playerNearDanger = Math.abs(player.x) > scene.roadHalfWidth * 0.46;
+    const readyToShove =
+      ai.dashCooldown <= 0 &&
+      distX < 0.68 &&
+      distZ < 1.15 &&
+      (ai.grudge >= 68 || (ai.aiAggroTimer <= 0 && (playerNearDanger || rng() < dt * 1.1)));
+
+    if (readyToShove) {
+      ai.aiTelegraphTimer = 0.26; // snappy but readable telegraph!
+      setSpeech(ai, '抓到破綻！看招！', 1.2);
+      return inp;
+    }
+  } else {
+    // BALANCED AI ("實力差不多"): lively rival — occasional charge dodge, quicker counter-shove, and edge pressure!
+    if (
+      player.charge > 0.68 &&
+      distX < 0.6 &&
+      distZ < 1.12 &&
+      ai.aiDodgeCooldown <= 0 &&
+      ai.dashCooldown <= 0 &&
+      rng() < 0.32
+    ) {
+      const evadeZ = ai.zOffset > 0 ? -1 : 1;
+      const evadeX = Math.abs(ai.x) > scene.roadHalfWidth * 0.55 ? -Math.sign(ai.x) : (ai.x >= player.x ? 0.35 : -0.35);
+      inp.dash = { dirX: evadeX, dirZ: evadeZ, power: 0.48 };
+      ai.aiDodgeCooldown = 3.2;
+      setSpeech(ai, '欸你想偷撞我喔！', 1.4);
+      return inp;
+    }
+
+    const playerNearEdge = Math.abs(player.x) > scene.roadHalfWidth * 0.54;
+    if (ai.dashCooldown <= 0 && distX < 0.72 && distZ < 1.15) {
+      if (ai.grudge >= 80) {
+        ai.aiTelegraphTimer = 0.45;
+        setSpeech(ai, '受不了了！看我反擠！', 1.5);
+        return inp;
+      }
+      if (ai.aiAggroTimer <= 0 && playerNearEdge && distX < 0.64 && rng() < dt * 1.4) {
+        ai.aiTelegraphTimer = 0.45;
+        setSpeech(ai, '嘿嘿抓到你靠邊邊！', 1.4);
+        return inp;
+      }
+    }
+  }
+
   // Occasionally throw trash talk back
-  if (ai.tauntCooldown <= 0 && rng() < dt * 0.14) {
+  if (ai.tauntCooldown <= 0 && rng() < dt * (diff === 'pro' ? 0.2 : 0.15)) {
     inp.taunt = true;
   }
 
-  // Look ahead for closest obstacle in AI's path (only dodges moderately so player CAN bump them in!)
+  // --- 4. Obstacle detection & steering ---
+  const lookAheadZ = diff === 'pro' ? 38 : 34;
   let dangerX = 0;
   let nearestZ = 999;
-  const aiZ = PLAYER_BASE_Z + ai.zOffset;
   for (const ob of state.obstacles) {
     const dz = ob.z - aiZ;
-    if (dz > 4 && dz < 28 && Math.abs(ob.x - ai.x) < ob.halfWidth + 0.18 && dz < nearestZ) {
+    const margin = diff === 'pro' ? 0.26 : 0.22;
+    if (dz > 3 && dz < lookAheadZ && Math.abs(ob.x - ai.x) < ob.halfWidth + margin && dz < nearestZ) {
       nearestZ = dz;
       dangerX = ob.x;
     }
   }
 
   if (nearestZ < 999) {
-    // Weakly steer away from far obstacle; if very close (<12), too late to dodge cleanly!
-    const dodgeStrength = nearestZ > 12 ? 0.52 : 0.22;
-    const away = ai.x >= dangerX ? 1 : -1;
-    // Keep away from edge trap if possible
-    const preferCenter = Math.abs(ai.x) > scene.roadHalfWidth * 0.75 ? -Math.sign(ai.x) : away;
+    const dodgeStrength = diff === 'pro' ? 0.96 : (nearestZ > 10 ? 0.74 : 0.42);
+    const away = Math.abs(dangerX) > scene.roadHalfWidth * 0.35
+      ? -Math.sign(dangerX)
+      : (ai.x >= dangerX ? 1 : -1);
+    const edgeGuard = diff === 'pro' ? 0.62 : 0.68;
+    const preferCenter = Math.abs(ai.x) > scene.roadHalfWidth * edgeGuard ? -Math.sign(ai.x) : away;
     inp.mx = preferCenter * dodgeStrength;
-  } else {
-    // Walk comfortably alongside the player (classic side-by-side buddy!)
-    const preferredSide = ai.x >= player.x ? 1 : -1;
+  } else if (diff === 'pro') {
+    // Pro AI actively takes the INSIDE lane so it can herd & shoulder-bump the player into the curb/obstacles!
+    const insideSide = player.x >= 0 ? -1 : 1;
     const targetX = clamp(
-      player.x + preferredSide * 0.44,
-      -scene.roadHalfWidth * 0.72,
-      scene.roadHalfWidth * 0.72
+      player.x + insideSide * 0.42,
+      -scene.roadHalfWidth * 0.62,
+      scene.roadHalfWidth * 0.62
     );
     const dx = targetX - ai.x;
-    if (Math.abs(dx) > 0.06) {
-      inp.mx = clamp(dx * 1.4, -0.55, 0.55);
+    if (Math.abs(dx) > 0.04) {
+      inp.mx = clamp(dx * 2.3, -0.92, 0.92);
+    }
+  } else {
+    // Balanced AI actively jockeys alongside the player while staying safely away from traps
+    const preferredSide = ai.x >= player.x ? 1 : -1;
+    const targetX = clamp(
+      player.x + preferredSide * 0.42,
+      -scene.roadHalfWidth * 0.66,
+      scene.roadHalfWidth * 0.66
+    );
+    const dx = targetX - ai.x;
+    if (Math.abs(dx) > 0.05) {
+      inp.mx = clamp(dx * 1.75, -0.72, 0.72);
     }
   }
 
-  // Stay near zOffset ~ 0..0.2
-  const dzTarget = clamp(player.zOffset * 0.5 - ai.zOffset, -0.45, 0.45);
-  if (Math.abs(dzTarget) > 0.12) inp.mz = dzTarget;
+  const dzTarget = clamp(
+    (diff === 'pro' ? player.zOffset : player.zOffset * 0.72) - ai.zOffset,
+    diff === 'pro' ? -0.85 : -0.62,
+    diff === 'pro' ? 0.85 : 0.62
+  );
+  if (Math.abs(dzTarget) > 0.09) inp.mz = dzTarget;
 
   return inp;
 }
@@ -462,6 +622,7 @@ function applyWalkerAction(
     w.speechTimer = Math.max(0, w.speechTimer - dt);
     if (w.speechTimer === 0) w.speechText = '';
   }
+  if (w.wetTimer > 0) w.wetTimer = Math.max(0, w.wetTimer - dt);
   if (w.muddyTimer > 0) w.muddyTimer = Math.max(0, w.muddyTimer - dt);
   if (w.comboTimer > 0) {
     w.comboTimer = Math.max(0, w.comboTimer - dt);
@@ -489,7 +650,10 @@ function applyWalkerAction(
     const trick = pick(TRICKS, rng);
     const side: -1 | 1 = other.x >= 0 ? 1 : -1;
     setSpeech(w, trick.callerLine, 2.2);
-    other.distractedTimer = state.mode === 'SOLO' ? 1.65 : 1.45;
+    other.distractedTimer =
+      state.mode === 'SOLO'
+        ? (state.aiDifficulty === 'pro' ? 1.25 : state.aiDifficulty === 'dumb' ? 2.1 : 1.65)
+        : 1.45;
     other.distractByTrick = trick.kind;
     other.aiTelegraphTimer = 0; // cancels AI windup!
     setSpeech(other, trick.victimLine, 1.7);
@@ -701,8 +865,9 @@ function applyShoulderHit(
   const sneakCrit = victim.distractedTimer > 0;
   const power = attacker.dashPower;
   const critMult = sneakCrit ? 1.48 : 1.0;
+  const dumbBonus = state.mode === 'SOLO' && victim.id === 'p2' && state.aiDifficulty === 'dumb' ? 1.24 : 1.0;
 
-  victim.vx = dir * (3.1 + power * 3.1) * critMult;
+  victim.vx = dir * (3.1 + power * 3.1) * critMult * dumbBonus;
   victim.vz += (victim.zOffset - attacker.zOffset) * 0.6;
   victim.stunTimer = sneakCrit ? 0.42 : 0.24;
   victim.hitFlash = 0.16;
@@ -720,11 +885,18 @@ function applyShoulderHit(
       registerAttackerScore(attacker, 80, false, true);
     }
   } else if (victim.speechTimer <= 0) {
-    setSpeech(victim, '幹嘛擠我啦！', 1.4);
+    setSpeech(
+      victim,
+      state.mode === 'SOLO' && victim.id === 'p2' && state.aiDifficulty === 'dumb'
+        ? '哇哈哈飛出去啦！'
+        : '幹嘛擠我啦！',
+      1.4
+    );
   }
 
   if (state.mode === 'SOLO' && victim.id === 'p2') {
-    victim.grudge = Math.min(100, victim.grudge + (sneakCrit ? 32 : 16 + Math.round(power * 14)));
+    const grudgeScale = state.aiDifficulty === 'dumb' ? 0 : state.aiDifficulty === 'pro' ? 1.6 : 1.15;
+    victim.grudge = Math.min(100, victim.grudge + Math.round((sneakCrit ? 32 : 16 + power * 14) * grudgeScale));
   }
 
   // Recoil attacker slightly and end active dash frames
@@ -776,7 +948,14 @@ function checkRoadsideTraps(w: WalkerState, other: WalkerState, state: SimState,
   w.fallSide = side;
   w.fallTimer = 1.05;
   if (scene.trap === 'bush') w.leafOnHead = true;
-  if (scene.trap === 'paddy' || scene.trap === 'ditch') w.muddyTimer = 4.5;
+  if (scene.trap === 'ditch') {
+    w.wetTimer = 8.0; // drenched head-to-toe in ditch water!
+    w.muddyTimer = Math.max(w.muddyTimer, 2.2);
+  }
+  if (scene.trap === 'paddy') {
+    w.muddyTimer = 8.5; // plastered in thick brown rice-paddy mud!
+    w.wetTimer = Math.max(w.wetTimer, 5.0);
+  }
 
   applyTrapPenalty(w, other, scene.trap, side, state, rng, true);
 }
@@ -810,7 +989,8 @@ function applyTrapPenalty(
     pts = registerAttackerScore(attacker, isDeepFall ? 180 : 95, true, sneakCrit);
   }
   if (state.mode === 'SOLO' && victim.id === 'p2') {
-    victim.grudge = Math.min(100, victim.grudge + 34);
+    const grudgeScale = state.aiDifficulty === 'dumb' ? 0 : state.aiDifficulty === 'pro' ? 1.6 : 1.15;
+    victim.grudge = Math.min(100, victim.grudge + Math.round(34 * grudgeScale));
   } else {
     victim.hp = Math.max(0, victim.hp - 1);
   }
@@ -910,7 +1090,8 @@ function checkObstacleCollisions(state: SimState, rng: () => number): void {
         }
 
         if (state.mode === 'SOLO' && w.id === 'p2') {
-          w.grudge = Math.min(100, w.grudge + (sneakCrit ? 36 : 26));
+          const grudgeScale = state.aiDifficulty === 'dumb' ? 0 : state.aiDifficulty === 'pro' ? 1.6 : 1.15;
+          w.grudge = Math.min(100, w.grudge + Math.round((sneakCrit ? 36 : 26) * grudgeScale));
         } else {
           w.hp = Math.max(0, w.hp - 1);
         }

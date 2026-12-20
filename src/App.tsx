@@ -15,13 +15,17 @@ import {
 } from 'lucide-react';
 import { SoundFX } from './game/audio';
 import { OnlineClient, type RoomInfo } from './game/net';
+import { Paddy3DWorld } from './game/paddy3d';
 import { StreetRenderer, type GestureCue } from './game/renderer';
 import { SCENE_LIST, SCENES, type SceneId } from './game/scenes';
 import {
+  AI_DIFFICULTIES,
+  AI_DIFFICULTY_MAP,
   createSimState,
   emptyInput,
   stepPreview,
   stepSim,
+  type AiDifficulty,
   type DashTrigger,
   type GameMode,
   type PlayerInput,
@@ -71,6 +75,7 @@ export default function App() {
   const [mode, setMode] = useState<GameMode>('SOLO');
   const [sceneId, setSceneId] = useState<SceneId>('street');
   const [stats, setStats] = useState<SavedStats>(() => loadStats());
+  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadStats().aiDifficulty);
   const [hud, setHud] = useState<HudSnapshot>({
     p1Hp: 3,
     p1MaxHp: 3,
@@ -94,15 +99,18 @@ export default function App() {
   const [copied, setCopied] = useState(false);
 
   // Isolated refs (decoupled from React 60Hz loop!)
+  const threeMountRef = useRef<HTMLDivElement | null>(null);
+  const paddy3dRef = useRef<Paddy3DWorld | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<StreetRenderer | null>(null);
   const audioRef = useRef<SoundFX | null>(null);
   const netRef = useRef<OnlineClient | null>(null);
-  const simRef = useRef<SimState>(createSimState('SOLO', 'street'));
+  const simRef = useRef<SimState>(createSimState('SOLO', 'street', loadStats().aiDifficulty));
 
   const phaseRef = useRef<AppPhase>('title');
   const modeRef = useRef<GameMode>('SOLO');
   const sceneRef = useRef<SceneId>('street');
+  const aiDiffRef = useRef<AiDifficulty>(aiDifficulty);
   const localSlotRef = useRef<PlayerSlot>('p1');
   const statsRef = useRef<SavedStats>(stats);
   const hudRef = useRef<HudSnapshot>(hud);
@@ -161,6 +169,10 @@ export default function App() {
   useEffect(() => {
     statsRef.current = stats;
   }, [stats]);
+
+  useEffect(() => {
+    aiDiffRef.current = aiDifficulty;
+  }, [aiDifficulty]);
 
   const clearInputs = useCallback(() => {
     keysRef.current.clear();
@@ -242,14 +254,15 @@ export default function App() {
   }, []);
 
   const startLocalGame = useCallback(
-    (targetMode?: GameMode, targetScene?: SceneId) => {
+    (targetMode?: GameMode, targetScene?: SceneId, targetDiff?: AiDifficulty) => {
       const m = targetMode ?? modeRef.current;
       const sc = targetScene ?? sceneRef.current;
+      const diff = targetDiff ?? aiDiffRef.current;
       if (m === 'ONLINE_2P') return;
       audioRef.current?.unlock();
       clearInputs();
       localSlotRef.current = 'p1';
-      simRef.current = createSimState(m, sc);
+      simRef.current = createSimState(m, sc, diff);
       rendererRef.current?.clearEffects();
       syncHudIfChanged(simRef.current);
       setSummary(null);
@@ -290,7 +303,7 @@ export default function App() {
     setCountdown(0);
     setSummary(null);
     setNetError('');
-    simRef.current = createSimState('SOLO', sceneRef.current);
+    simRef.current = createSimState('SOLO', sceneRef.current, aiDiffRef.current);
     rendererRef.current?.clearEffects();
     setPhase('title');
   }, [clearInputs]);
@@ -355,13 +368,20 @@ export default function App() {
     netRef.current = net;
 
     const params = new URLSearchParams(window.location.search);
+    const sceneParam = params.get('scene') as SceneId | null;
+    const validScene = sceneParam && sceneParam in SCENES ? sceneParam : null;
+    if (validScene) {
+      setSceneId(validScene);
+      sceneRef.current = validScene;
+      simRef.current = createSimState('SOLO', validScene, aiDiffRef.current);
+    }
     const roomParam = params.get('room');
     if (roomParam) {
       setMode('ONLINE_2P');
       modeRef.current = 'ONLINE_2P';
       setJoinCode(roomParam.toUpperCase());
     } else if (params.get('autostart') === '1') {
-      startLocalGame('SOLO', 'street');
+      startLocalGame('SOLO', validScene ?? 'street');
     }
 
     return () => {
@@ -401,15 +421,32 @@ export default function App() {
     return inp;
   }, []);
 
-  // Main low-power Canvas RAF loop (auto-sleeps when tab hidden or paused!)
+  // Main low-power Canvas + Three.js 3D RAF loop (auto-sleeps when tab hidden or paused!)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const renderer = new StreetRenderer(canvas);
     rendererRef.current = renderer;
 
+    let webglFailed = false;
+    const ensurePaddy3D = (): Paddy3DWorld | null => {
+      if (paddy3dRef.current) return paddy3dRef.current;
+      if (webglFailed || !threeMountRef.current) return null;
+      try {
+        const world = new Paddy3DWorld(threeMountRef.current);
+        world.syncMetrics(renderer.getCameraMetrics('paddy'));
+        paddy3dRef.current = world;
+        return world;
+      } catch (err) {
+        console.error('Paddy3DWorld init failed:', err);
+        webglFailed = true;
+        return null;
+      }
+    };
+
     const handleResize = () => {
       renderer.resize(window.innerWidth, window.innerHeight);
+      paddy3dRef.current?.syncMetrics(renderer.getCameraMetrics('paddy'));
     };
     handleResize();
     window.addEventListener('resize', handleResize);
@@ -440,6 +477,9 @@ export default function App() {
         }
       }
 
+      const world3D = simRef.current.sceneId === 'paddy' ? ensurePaddy3D() : null;
+      const use3DPaddy = Boolean(world3D);
+
       if (curPhase === 'title') {
         // Low-power 24fps ambient preview in title screen to keep mobile cool!
         titleAcc += rawDt;
@@ -447,7 +487,12 @@ export default function App() {
         const stepDt = Math.min(0.05, titleAcc);
         titleAcc = 0;
         stepPreview(simRef.current, stepDt);
-        renderer.render(simRef.current, stepDt, 'p1');
+        renderer.render(simRef.current, stepDt, 'p1', undefined, use3DPaddy);
+        if (world3D) {
+          world3D.syncMetrics(renderer.getCameraMetrics('paddy'));
+          const sh = renderer.getLastShake();
+          world3D.render(simRef.current.distance, simRef.current.elapsed, simRef.current.obstacles, sh.x, sh.y);
+        }
         return;
       }
 
@@ -484,7 +529,12 @@ export default function App() {
             }
           : undefined;
 
-      renderer.render(simRef.current, rawDt, localSlotRef.current, gestureCue);
+      renderer.render(simRef.current, rawDt, localSlotRef.current, gestureCue, use3DPaddy);
+      if (world3D) {
+        world3D.syncMetrics(renderer.getCameraMetrics('paddy'));
+        const sh = renderer.getLastShake();
+        world3D.render(simRef.current.distance, simRef.current.elapsed, simRef.current.obstacles, sh.x, sh.y);
+      }
     };
 
     const startLoop = () => {
@@ -514,13 +564,25 @@ export default function App() {
       if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
       document.removeEventListener('visibilitychange', onVisibility);
+      paddy3dRef.current?.dispose();
+      paddy3dRef.current = null;
     };
   }, [buildLocalInput, clearInputs, finishMatch, syncHudIfChanged]);
 
   // Redraw one static frame when entering paused/gameover so canvas stays crisp
   useEffect(() => {
     if ((phase === 'paused' || phase === 'gameover') && rendererRef.current) {
-      rendererRef.current.render(simRef.current, 0.016, localSlotRef.current);
+      const use3DPaddy = simRef.current.sceneId === 'paddy' && Boolean(paddy3dRef.current);
+      rendererRef.current.render(
+        simRef.current,
+        0.016,
+        localSlotRef.current,
+        undefined,
+        use3DPaddy
+      );
+      if (use3DPaddy) {
+        paddy3dRef.current?.render(simRef.current.distance, simRef.current.elapsed, simRef.current.obstacles, 0, 0);
+      }
     }
   }, [phase]);
 
@@ -741,18 +803,35 @@ export default function App() {
   const handleSceneSelect = (id: SceneId) => {
     setSceneId(id);
     if (phaseRef.current === 'title') {
-      simRef.current = createSimState('SOLO', id);
+      simRef.current = createSimState('SOLO', id, aiDiffRef.current);
     }
     if (mode === 'ONLINE_2P' && roomInfo && roomInfo.slot === 'p1') {
       netRef.current?.setScene(id);
     }
   };
 
+  const handleAiDifficultySelect = (diff: AiDifficulty) => {
+    setAiDifficulty(diff);
+    aiDiffRef.current = diff;
+    const updated = { ...statsRef.current, aiDifficulty: diff };
+    statsRef.current = updated;
+    setStats(updated);
+    saveStats(updated);
+  };
+
   const currentScene = SCENES[sceneId];
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950">
-      {/* Full-bleed Low-Power 2D Pseudo-3D Canvas */}
+      {/* True 3D Three.js Taiwan Rice Paddy World (z-0, aligned 1:1 with gameplay canvas) */}
+      <div
+        ref={threeMountRef}
+        data-testid="paddy-3d-layer"
+        className={`pointer-events-none fixed inset-0 z-0 ${sceneId === 'paddy' ? 'block' : 'hidden'}`}
+        aria-hidden="true"
+      />
+
+      {/* Full-bleed Gameplay Canvas (transparent over 3D paddy world when active) */}
       <canvas
         ref={canvasRef}
         data-testid="game-canvas"
@@ -760,7 +839,7 @@ export default function App() {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        className="block w-full h-full touch-none"
+        className="relative z-10 block w-full h-full touch-none"
       />
 
       {/* ACTIVE GAMEPLAY HUD (Zero backdrop-blur over live canvas; pointer-events-none wrapper) */}
@@ -770,7 +849,7 @@ export default function App() {
           <div className="flex items-start justify-between gap-2">
             {mode === 'SOLO' ? (
               <>
-                <div className="flex flex-col">
+                <div className="flex flex-col min-w-0">
                   <div className="flex items-baseline gap-2.5 hud-stroke">
                     <span className="font-num text-2xl sm:text-3xl font-bold tracking-tight text-amber-300">
                       {hud.p1Score}
@@ -781,28 +860,36 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-xs text-slate-100 hud-stroke">
-                    <span>{currentScene.name}</span>
+                  <div className="flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs text-slate-100 hud-stroke whitespace-nowrap min-w-0">
+                    <span className="max-w-[82px] sm:max-w-[180px] truncate">{currentScene.name}</span>
                     <span aria-hidden="true">·</span>
-                    <span>怨氣 {hud.p2Grudge}%</span>
+                    <span className="shrink-0">{AI_DIFFICULTY_MAP[aiDifficulty].label}</span>
+                    {aiDifficulty !== 'dumb' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="shrink-0">怨氣 {hud.p2Grudge}%</span>
+                      </>
+                    )}
                   </div>
-                  <div className="mt-1 h-1.5 w-28 sm:w-36 overflow-hidden rounded-full bg-slate-900/80 border border-slate-700">
-                    <div
-                      className={`h-full transition-transform duration-100 origin-left ${
-                        hud.p2Telegraph || hud.p2Grudge >= 90 ? 'bg-red-500' : 'bg-amber-400'
-                      }`}
-                      style={{ transform: `scaleX(${hud.p2Grudge / 100})` }}
-                    />
-                  </div>
+                  {aiDifficulty !== 'dumb' && (
+                    <div className="mt-1 h-1.5 w-28 sm:w-36 overflow-hidden rounded-full bg-slate-900/80 border border-slate-700">
+                      <div
+                        className={`h-full transition-transform duration-100 origin-left ${
+                          hud.p2Telegraph || hud.p2Grudge >= 90 ? 'bg-red-500' : 'bg-amber-400'
+                        }`}
+                        style={{ transform: `scaleX(${hud.p2Grudge / 100})` }}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Right: Hearts + Mute + Pause */}
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-1 mr-1" aria-label={`剩餘體力 ${hud.p1Hp}`}>
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  <div className="flex items-center gap-0.5 sm:gap-1 mr-0.5 sm:mr-1" aria-label={`剩餘體力 ${hud.p1Hp}`}>
                     {Array.from({ length: hud.p1MaxHp }).map((_, idx) => (
                       <Heart
                         key={idx}
-                        className={`w-5 h-5 ${
+                        className={`w-4 h-4 sm:w-5 sm:h-5 ${
                           idx < hud.p1Hp ? 'fill-rose-500 text-slate-950' : 'fill-slate-800 text-slate-500'
                         }`}
                       />
@@ -816,9 +903,9 @@ export default function App() {
                       e.currentTarget.blur();
                       toggleMute();
                     }}
-                    className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/85 border border-slate-700 text-white active:scale-95"
+                    className="pointer-events-auto flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-slate-900/85 border border-slate-700 text-white active:scale-95"
                   >
-                    {stats.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+                    {stats.muted ? <VolumeX className="w-4 h-4 sm:w-5 sm:h-5" /> : <Volume2 className="w-4 h-4 sm:w-5 sm:h-5" />}
                   </button>
                   <button
                     type="button"
@@ -828,9 +915,9 @@ export default function App() {
                       e.currentTarget.blur();
                       togglePause();
                     }}
-                    className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/85 border border-slate-700 text-white active:scale-95"
+                    className="pointer-events-auto flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-slate-900/85 border border-slate-700 text-white active:scale-95"
                   >
-                    <Pause className="w-5 h-5" />
+                    <Pause className="w-4 h-4 sm:w-5 sm:h-5" />
                   </button>
                 </div>
               </>
@@ -855,7 +942,7 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-col items-center hud-stroke">
-                  <span className="text-xs font-bold text-slate-100">{currentScene.name}</span>
+                  <span className="text-xs font-bold text-slate-100 max-w-[140px] truncate">{currentScene.name}</span>
                   {roomInfo && (
                     <span className="font-num text-[11px] text-slate-300">房號 {roomInfo.code}</span>
                   )}
@@ -1038,6 +1125,34 @@ export default function App() {
                 <span>線上雙人連線</span>
               </button>
             </div>
+
+            {/* 3-Tier AI Rival Selector (Solo Mode only) */}
+            {mode === 'SOLO' && (
+              <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="選擇機器人同學難度">
+                {AI_DIFFICULTIES.map((tier) => {
+                  const active = aiDifficulty === tier.id;
+                  return (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      onClick={() => handleAiDifficultySelect(tier.id)}
+                      className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2 text-center min-h-[48px] transition-colors ${
+                        active
+                          ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                          : 'border-slate-800 bg-slate-950/85 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <span className="text-xs sm:text-sm font-black leading-tight whitespace-nowrap">
+                        {tier.label}
+                      </span>
+                      <span className="text-[10px] sm:text-[11px] text-slate-400 leading-tight mt-0.5 whitespace-nowrap">
+                        {tier.shortTag}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* 5 Taiwan Scenes Selector */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">

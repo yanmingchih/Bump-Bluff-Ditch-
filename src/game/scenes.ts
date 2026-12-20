@@ -222,7 +222,7 @@ export const SCENES: Record<SceneId, SceneConfig> = {
   paddy: {
     id: 'paddy',
     name: '鄉間稻田小路',
-    shortTag: '噗通栽進水田',
+    shortTag: '3D 實景水田・栽進泥巴',
     trap: 'paddy',
     trapLabel: '泥巴稻田',
     trapCallout: '噗通！！',

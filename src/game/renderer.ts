@@ -28,7 +28,7 @@ interface Particle {
   maxLife: number;
   size: number;
   color: string;
-  item: FlyingItemKind | 'spark' | 'drop' | 'dust';
+  item: FlyingItemKind | 'spark' | 'drop' | 'mud' | 'dust';
 }
 
 interface VfxBurst {
@@ -95,7 +95,21 @@ interface PhotoMetrics {
   charScale: number;
 }
 
-type SpriteKey = 'p1Walk' | 'p2Walk' | 'laughPose' | 'fallPose' | 'mudSplash' | 'twigBurst';
+type SpriteKey =
+  | 'p1Walk'
+  | 'p2Walk'
+  | 'p1Laugh'
+  | 'p2Laugh'
+  | 'p1Fall'
+  | 'p2Fall'
+  | 'mudSplash'
+  | 'twigBurst'
+  | 'obScooter'
+  | 'obPole'
+  | 'obTransformer'
+  | 'obBench'
+  | 'obTruck'
+  | 'obCommuter';
 
 interface SpriteSpec {
   url: string;
@@ -106,7 +120,7 @@ interface SpriteSpec {
 const PARTICLE_CAP = 32;
 const VFX_BURST_CAP = 8;
 const POPUP_CAP = 8;
-const MRT_CEILING_H = 2.95;
+const MRT_CEILING_H = 4.55;
 
 const SCENE_PHOTOS: Record<SceneId, ScenePhotoSpec> = {
   street: {
@@ -152,13 +166,23 @@ const SPRITE_SPECS: Record<SpriteKey, SpriteSpec> = {
     keyMode: 'green',
     maxDim: 380,
   },
-  laughPose: {
-    url: '/src/assets/images/student_laugh_back_1797696880712.jpg',
+  p1Laugh: {
+    url: '/src/assets/images/p1_laugh_orange_1797701608583.jpg',
     keyMode: 'green',
     maxDim: 380,
   },
-  fallPose: {
-    url: '/src/assets/images/student_fall_scramble_1797696879821.jpg',
+  p2Laugh: {
+    url: '/src/assets/images/p2_laugh_blue_1797701608475.jpg',
+    keyMode: 'green',
+    maxDim: 380,
+  },
+  p1Fall: {
+    url: '/src/assets/images/p1_fall_orange_1797701609618.jpg',
+    keyMode: 'green',
+    maxDim: 380,
+  },
+  p2Fall: {
+    url: '/src/assets/images/p2_fall_blue_1797701608501.jpg',
     keyMode: 'green',
     maxDim: 380,
   },
@@ -170,6 +194,36 @@ const SPRITE_SPECS: Record<SpriteKey, SpriteSpec> = {
   twigBurst: {
     url: '/src/assets/images/fx_twig_leaf_burst_1797696882323.jpg',
     keyMode: 'magenta',
+    maxDim: 320,
+  },
+  obScooter: {
+    url: '/src/assets/images/ob_taiwan_scooter_1797700738091.jpg',
+    keyMode: 'green',
+    maxDim: 280,
+  },
+  obPole: {
+    url: '/src/assets/images/ob_taiwan_pole_1797700738088.jpg',
+    keyMode: 'green',
+    maxDim: 300,
+  },
+  obTransformer: {
+    url: '/src/assets/images/ob_taiwan_transformer_1797700738953.jpg',
+    keyMode: 'magenta',
+    maxDim: 280,
+  },
+  obBench: {
+    url: '/src/assets/images/ob_park_bench_1797700739082.jpg',
+    keyMode: 'green',
+    maxDim: 280,
+  },
+  obTruck: {
+    url: '/src/assets/images/ob_blue_truck_1797700741080.jpg',
+    keyMode: 'green',
+    maxDim: 300,
+  },
+  obCommuter: {
+    url: '/src/assets/images/ob_mrt_commuter_1797700741269.jpg',
+    keyMode: 'green',
     maxDim: 320,
   },
 };
@@ -269,10 +323,62 @@ function preBakeChromaSprite(img: HTMLImageElement, mode: 'green' | 'magenta', m
   return trimmed;
 }
 
+const REEL_W = 240;
+const REEL_H = 256;
+const REEL_LOOP_DIST = 140; // ~10 seconds per full calm rolling-reel cycle at walking pace
+
+function createDripStamp(): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 10;
+  c.height = 16;
+  const g = c.getContext('2d');
+  if (!g) return c;
+  const grad = g.createRadialGradient(4, 10, 1, 5, 10, 5);
+  grad.addColorStop(0, 'rgba(240, 249, 255, 0.96)');
+  grad.addColorStop(0.55, 'rgba(125, 211, 252, 0.85)');
+  grad.addColorStop(1, 'rgba(14, 116, 144, 0.55)');
+  g.fillStyle = grad;
+  g.beginPath();
+  g.moveTo(5, 1);
+  g.quadraticCurveTo(9.5, 8.5, 9, 11.5);
+  g.arc(5, 11.5, 4, 0, Math.PI);
+  g.quadraticCurveTo(0.5, 8.5, 5, 1);
+  g.closePath();
+  g.fill();
+  g.fillStyle = 'rgba(255, 255, 255, 0.9)';
+  g.beginPath();
+  g.ellipse(3.6, 10.2, 1.1, 2.0, -0.25, 0, Math.PI * 2);
+  g.fill();
+  return c;
+}
+
+function createMudStamp(): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  const g = c.getContext('2d');
+  if (!g) return c;
+  g.fillStyle = '#4A3219';
+  g.beginPath();
+  g.arc(8, 8, 5.5, 0, Math.PI * 2);
+  g.arc(4.5, 6.5, 3.2, 0, Math.PI * 2);
+  g.arc(11.5, 10, 3.0, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = '#6B4C2A';
+  g.beginPath();
+  g.arc(7, 6.5, 2.8, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = 'rgba(214, 188, 154, 0.35)';
+  g.beginPath();
+  g.arc(6.2, 5.8, 1.3, 0, Math.PI * 2);
+  g.fill();
+  return c;
+}
+
 /**
  * Photorealistic, ultra-low-power pseudo-3D Canvas 2D renderer.
- * - Real DSLR Taiwan POV scenes + one-time chroma-keyed photorealistic Taiwanese student sprites
- * - High-speed photographed water/mud splash & broken-twig/leaf bursts + realistic bruise/bandage overlays
+ * - Real DSLR Taiwan POV scenes + calm 10s rolling-reel road conveyor (zero zoom nausea!)
+ * - Matching orange/blue backpack student sprites + silhouette-masked wet/mud animations
  * - Exact inverse screenToWorld() mapping for 1:1 press-on-character drag control across ~3 body lengths
  */
 export class StreetRenderer {
@@ -283,6 +389,11 @@ export class StreetRenderer {
   private sprites: Partial<Record<SpriteKey, HTMLCanvasElement>> = {};
   private bgCache: HTMLCanvasElement | null = null;
   private bgCacheScene: SceneId | null = null;
+  private roadReel: HTMLCanvasElement | null = null;
+  private fxCanvas: HTMLCanvasElement | null = null;
+  private dripStamp: HTMLCanvasElement;
+  private mudStamp: HTMLCanvasElement;
+  private dripEmitAcc = 0;
   private vignetteGrad: CanvasGradient | null = null;
   private metrics: PhotoMetrics = {
     drawW: 320,
@@ -313,9 +424,11 @@ export class StreetRenderer {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) throw new Error('Canvas 2D context unavailable');
     this.ctx = ctx;
+    this.dripStamp = createDripStamp();
+    this.mudStamp = createMudStamp();
 
     // Preload 5 photorealistic Taiwan scenes
     (Object.keys(SCENE_PHOTOS) as SceneId[]).forEach((id) => {
@@ -458,6 +571,49 @@ export class StreetRenderer {
         bctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         bctx.drawImage(img, dx + pad, dy + pad, drawW, drawH);
         this.bgCacheScene = sceneId;
+
+        // Pre-bake seamless mirrored road texture reel (240x256) directly from the real photographed road!
+        if (!this.roadReel) {
+          this.roadReel = document.createElement('canvas');
+          this.roadReel.width = REEL_W;
+          this.roadReel.height = REEL_H;
+        }
+        const rctx = this.roadReel.getContext('2d');
+        if (rctx) {
+          rctx.clearRect(0, 0, REEL_W, REEL_H);
+          const rw = SCENES[sceneId].roadHalfWidth;
+          const halfH = REEL_H / 2;
+          const sampleRows = 32;
+          const rowH = halfH / sampleRows;
+          for (let i = 0; i < sampleRows; i++) {
+            const t = i / sampleRows;
+            const syCss = horizonY + groundSpan * (0.28 + t * 0.68);
+            const inv = Math.max(0.22, (syCss - horizonY) / Math.max(1, groundSpan * groundRatio));
+            const halfRoadCss = Math.min(this.width * 0.44, roadHalfPx * rw * inv * 0.88);
+            const sxPx = Math.max(0, (this.width * 0.5 - halfRoadCss + pad) * this.dpr);
+            const swPx = Math.max(12, halfRoadCss * 2 * this.dpr);
+            const syPx = Math.max(0, Math.min(bh - 4, (syCss + pad) * this.dpr));
+            const shPx = Math.max(2, ((groundSpan * 0.68) / sampleRows) * this.dpr + 1);
+            rctx.drawImage(this.bgCache, sxPx, syPx, swPx, shPx, 0, i * rowH, REEL_W, rowH + 0.6);
+          }
+          // Mirror top half into bottom half so scrolling wraps seamlessly every 10s with ZERO seam!
+          rctx.save();
+          rctx.translate(0, REEL_H);
+          rctx.scale(1, -1);
+          rctx.drawImage(this.roadReel, 0, 0, REEL_W, halfH, 0, 0, REEL_W, halfH);
+          rctx.restore();
+
+          // Softly feather left & right edges so the rolling reel melts invisibly into the real curbs!
+          rctx.globalCompositeOperation = 'destination-in';
+          const edgeMask = rctx.createLinearGradient(0, 0, REEL_W, 0);
+          edgeMask.addColorStop(0, 'rgba(0,0,0,0)');
+          edgeMask.addColorStop(0.14, 'rgba(0,0,0,1)');
+          edgeMask.addColorStop(0.86, 'rgba(0,0,0,1)');
+          edgeMask.addColorStop(1, 'rgba(0,0,0,0)');
+          rctx.fillStyle = edgeMask;
+          rctx.fillRect(0, 0, REEL_W, REEL_H);
+          rctx.globalCompositeOperation = 'source-over';
+        }
       }
     } else {
       this.bgCacheScene = null;
@@ -471,6 +627,36 @@ export class StreetRenderer {
     const sx = this.width * 0.5 + wx * roadHalfPx * inv;
     const sy = horizonY + groundSpan * (groundRatio - wy * 0.5) * inv;
     return { sx, sy, scale: inv };
+  }
+
+  /** Exposes exact perspective metrics for 1:1 alignment with the 3D Three.js paddy backdrop. */
+  getCameraMetrics(sceneId?: SceneId): {
+    width: number;
+    height: number;
+    horizonY: number;
+    groundSpan: number;
+    roadHalfPx: number;
+    groundRatio: number;
+  } {
+    if (sceneId && this.activeScene !== sceneId) {
+      this.activeScene = sceneId;
+      this.recomputeMetrics(sceneId);
+    }
+    return {
+      width: this.width,
+      height: this.height,
+      horizonY: this.metrics.horizonY,
+      groundSpan: this.metrics.groundSpan,
+      roadHalfPx: this.metrics.roadHalfPx,
+      groundRatio: this.metrics.groundRatio,
+    };
+  }
+
+  private lastShakeX = 0;
+  private lastShakeY = 0;
+
+  getLastShake(): { x: number; y: number } {
+    return { x: this.lastShakeX, y: this.lastShakeY };
   }
 
   /** Screen-space grab target for direct touch-on-character dragging. */
@@ -702,7 +888,8 @@ export class StreetRenderer {
     state: SimState,
     dt: number,
     localSlot: PlayerSlot = 'p1',
-    gesture?: GestureCue
+    gesture?: GestureCue,
+    transparentBackdrop = false
   ): void {
     const ctx = this.ctx;
     const scene = SCENES[state.sceneId];
@@ -719,25 +906,35 @@ export class StreetRenderer {
     const shakeAmp = this.shakeTrauma * this.shakeTrauma * 11;
     const shakeX = shakeAmp > 0.4 ? Math.round((Math.random() - 0.5) * 2 * shakeAmp) : 0;
     const shakeY = shakeAmp > 0.4 ? Math.round((Math.random() - 0.5) * 2 * shakeAmp) : 0;
+    this.lastShakeX = shakeX;
+    this.lastShakeY = shakeY;
+
+    if (transparentBackdrop) {
+      ctx.clearRect(0, 0, this.width, this.height);
+    }
 
     ctx.save();
     if (shakeX !== 0 || shakeY !== 0) ctx.translate(shakeX, shakeY);
 
-    // 1. Photorealistic Taiwan POV photograph backdrop (freezes bob smoothly during slapstick pause)
-    this.drawPhotoBackdrop(state, scene);
+    if (!transparentBackdrop) {
+      // 1. Photorealistic Taiwan POV photograph backdrop (freezes bob smoothly during slapstick pause)
+      this.drawPhotoBackdrop(state, scene);
 
-    // 2. Subtle translucent ground motion reflections & ~3-body-length walking zone cue
-    this.drawGroundMotionOverlay(state, scene);
+      // 2. Subtle translucent ground motion reflections & ~3-body-length walking zone cue
+      this.drawGroundMotionOverlay(state, scene);
+    }
 
-    // 3. Back-to-front Painter's Algorithm sorting for obstacles + photorealistic students
+    // 3. Back-to-front Painter's Algorithm sorting for 2D obstacles (skipped in unified 3D mode) + students
     const p1z = PLAYER_BASE_Z + state.p1.zOffset;
     const p2z = PLAYER_BASE_Z + state.p2.zOffset;
 
     this.drawables.length = 0;
-    for (let i = 0; i < state.obstacles.length; i++) {
-      const ob = state.obstacles[i];
-      if (ob.z >= 3 && ob.z <= SPAWN_Z + 6) {
-        this.drawables.push({ z: ob.z, kind: 'ob', ob });
+    if (!transparentBackdrop) {
+      for (let i = 0; i < state.obstacles.length; i++) {
+        const ob = state.obstacles[i];
+        if (ob.z >= 3 && ob.z <= SPAWN_Z + 6) {
+          this.drawables.push({ z: ob.z, kind: 'ob', ob });
+        }
       }
     }
     this.drawables.push({ z: p1z, kind: 'p1' });
@@ -786,29 +983,59 @@ export class StreetRenderer {
     ctx.restore();
   }
 
+  /**
+   * Calm, zero-nausea 10-second rolling-reel road conveyor ("滾輪捲軸"):
+   * - Upper sky, buildings, Taipei 101, mountains & MRT walls stay rock-steady and razor-sharp (zero zoom vertigo!)
+   * - The photographed road surface beneath the characters rolls continuously toward you on a smooth ~10s loop!
+   */
   private drawPhotoBackdrop(state: SimState, scene: SceneConfig): void {
     const ctx = this.ctx;
-    const bobAmp = state.slapstickTimer > 0 ? 0 : 2.6;
-    const walkBobY = Math.round(Math.sin(state.distance * 0.52) * bobAmp);
-    const walkSwayX = Math.round(Math.cos(state.distance * 0.26) * (bobAmp * 0.55));
+
+    if (!this.bgCache || this.bgCacheScene !== scene.id) {
+      const img = this.photoImages[scene.id];
+      if (this.photoReady[scene.id] && img && img.naturalWidth > 0) {
+        this.recomputeMetrics(scene.id);
+      }
+    }
 
     if (this.bgCache && this.bgCacheScene === scene.id) {
       const pad = 16;
-      ctx.drawImage(this.bgCache, -pad + walkSwayX, -pad + walkBobY, this.width + pad * 2, this.height + pad * 2);
-      return;
-    }
+      // 1. Crisp, steady photorealistic backdrop (zero dizzying camera zoom or wobble)
+      ctx.drawImage(this.bgCache, -pad, -pad, this.width + pad * 2, this.height + pad * 2);
 
-    const img = this.photoImages[scene.id];
-    const ready = this.photoReady[scene.id] && img && img.naturalWidth > 0;
-    if (ready && img) {
-      this.recomputeMetrics(scene.id);
-      if (this.bgCache && this.bgCacheScene === scene.id) {
-        const pad = 16;
-        ctx.drawImage(this.bgCache, -pad + walkSwayX, -pad + walkBobY, this.width + pad * 2, this.height + pad * 2);
-        return;
+      // 2. Smooth 10-second rolling-reel conveyor ("滾輪捲軸") clipped cleanly inside the smooth diagonal road trapezoid!
+      if (this.roadReel) {
+        const { horizonY, groundSpan, roadHalfPx, groundRatio } = this.metrics;
+        const rw = scene.roadHalfWidth;
+        const topY = horizonY + Math.max(14, groundSpan * 0.09);
+        const topInv = (topY - horizonY) / Math.max(1, groundSpan * groundRatio);
+        const botInv = (this.height - horizonY) / Math.max(1, groundSpan * groundRatio);
+        const topHalf = Math.min(this.width * 0.45, roadHalfPx * rw * topInv * 0.96);
+        const botHalf = Math.min(this.width * 0.52, roadHalfPx * rw * botInv * 0.96);
+        const cx = this.width * 0.5;
+
+        const scrollPhase = (((state.distance / REEL_LOOP_DIST) % 1) + 1) % 1;
+        const tileH = Math.max(160, groundSpan * 0.82);
+        const offsetY = scrollPhase * tileH;
+        const drawX = cx - botHalf;
+        const drawW = botHalf * 2;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(cx - topHalf, topY);
+        ctx.lineTo(cx + topHalf, topY);
+        ctx.lineTo(cx + botHalf, this.height);
+        ctx.lineTo(cx - botHalf, this.height);
+        ctx.closePath();
+        ctx.clip();
+
+        ctx.globalAlpha = 0.42;
+        for (let y = topY - tileH + offsetY; y < this.height; y += tileH) {
+          ctx.drawImage(this.roadReel, drawX, y, drawW, tileH + 1);
+        }
+        ctx.globalAlpha = 1;
+        ctx.restore();
       }
-      const { dx, dy, drawW, drawH } = this.metrics;
-      ctx.drawImage(img, dx + walkSwayX, dy + walkBobY, drawW, drawH);
       return;
     }
 
@@ -822,47 +1049,139 @@ export class StreetRenderer {
     ctx.fillRect(0, horizonY, this.width, this.height - horizonY);
   }
 
+  /**
+   * True 3D perspective-projected ground markings & passing roadside landmarks synced 1:1 to state.distance,
+   * creating an unmistakable real-time "walking down a real street" depth sensation.
+   */
   private drawGroundMotionOverlay(state: SimState, scene: SceneConfig): void {
     const ctx = this.ctx;
     const rw = scene.roadHalfWidth;
-    const step = scene.id === 'mrt' ? 7.0 : 9.5;
+    const step = scene.id === 'mrt' ? 7.5 : 10.5;
     const phase = state.distance % step;
+    const cs = this.metrics.charScale;
 
     ctx.save();
-    for (let i = 1; i <= 10; i++) {
-      const z = i * step - phase + 3.2;
-      if (z < 3.4 || z > 96) continue;
-      const pL = this.project(-rw * 0.92, z);
-      const pR = this.project(rw * 0.92, z);
-      const alpha = Math.max(0.03, Math.min(0.22, pL.scale * 0.16));
 
+    // 1. Perspective-scrolling road seams, lane dashes, and passing roadside scenery (back-to-front!)
+    for (let i = 10; i >= 1; i--) {
+      const z = i * step - phase + 3.2;
+      if (z < 3.4 || z > 105) continue;
+
+      const pL = this.project(-rw * 0.94, z);
+      const pR = this.project(rw * 0.94, z);
+      const s = pL.scale;
+      const distFade = z > 72 ? Math.max(0, (105 - z) / 33) : 1;
+      const alpha = Math.max(0.03, Math.min(0.26, s * 0.2)) * distFade;
+
+      // Cross-road pavement joint / MRT terrazzo tile line
       ctx.strokeStyle =
         scene.id === 'mrt'
-          ? `rgba(255, 255, 255, ${alpha * 1.15})`
-          : `rgba(15, 23, 42, ${alpha * 0.72})`;
-      ctx.lineWidth = Math.max(0.8, pL.scale * 1.5);
+          ? `rgba(255, 255, 255, ${alpha * 1.2})`
+          : `rgba(15, 23, 42, ${alpha * 0.85})`;
+      ctx.lineWidth = Math.max(0.8, s * 1.6);
       ctx.beginPath();
       ctx.moveTo(pL.sx, pL.sy);
       ctx.lineTo(pR.sx, pR.sy);
       ctx.stroke();
 
-      if ((scene.id === 'paddy' || scene.id === 'ditch') && i <= 7) {
-        const glL = this.project(-(rw + 0.42), z);
-        const glR = this.project(rw + 0.42, z);
-        const glW = Math.max(8, 32 * glL.scale);
-        ctx.fillStyle = `rgba(224, 242, 254, ${alpha * 1.35})`;
-        ctx.fillRect(glL.sx - glW, glL.sy, glW, Math.max(1.2, 2.2 * glL.scale));
-        ctx.fillRect(glR.sx, glR.sy, glW, Math.max(1.2, 2.2 * glR.scale));
+      // Scene-specific realistic forward-rushing depth markers!
+      if (scene.id === 'street') {
+        // Taiwanese roadside red no-parking curb dashes hugging the outer sidewalk edges
+        const zNext = Math.max(3.1, z - step * 0.44);
+        const cL1 = this.project(-(rw + 0.12), z);
+        const cL2 = this.project(-(rw + 0.12), zNext);
+        const cR1 = this.project(rw + 0.12, z);
+        const cR2 = this.project(rw + 0.12, zNext);
+        ctx.strokeStyle = `rgba(220, 38, 38, ${alpha * 1.15})`;
+        ctx.lineWidth = Math.max(1.4, s * 3.2);
+        ctx.beginPath();
+        ctx.moveTo(cL1.sx, cL1.sy);
+        ctx.lineTo(cL2.sx, cL2.sy);
+        ctx.moveTo(cR1.sx, cR1.sy);
+        ctx.lineTo(cR2.sx, cR2.sy);
+        ctx.stroke();
+
+        // Warm golden shopfront light pools + subtle overhead awning shadow bands gliding down the lane
+        if (i % 2 === 0 && z < 56) {
+          ctx.fillStyle = `rgba(251, 191, 36, ${alpha * 0.48})`;
+          ctx.beginPath();
+          ctx.ellipse(pL.sx - 18 * s, pL.sy, 28 * s, 6.5 * s, 0, 0, Math.PI * 2);
+          ctx.ellipse(pR.sx + 18 * s, pR.sy, 28 * s, 6.5 * s, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (scene.id === 'ditch') {
+        // Authentic red-and-white Taiwanese canal edge reflective bollards along outer concrete ledges
+        if (i % 2 === 0 && z < 78) {
+          const bL = this.project(-(rw + 0.34), z);
+          const bR = this.project(rw + 0.34, z);
+          const bw = Math.max(2.2, 6.2 * s * cs);
+          const bh = Math.max(8, 42 * s * cs);
+          for (const pt of [bL, bR]) {
+            ctx.fillStyle = `rgba(241, 245, 249, ${0.86 * distFade})`;
+            ctx.fillRect(pt.sx - bw * 0.5, pt.sy - bh, bw, bh);
+            ctx.fillStyle = `rgba(220, 38, 38, ${0.9 * distFade})`;
+            ctx.fillRect(pt.sx - bw * 0.5, pt.sy - bh * 0.88, bw, bh * 0.22);
+            ctx.fillRect(pt.sx - bw * 0.5, pt.sy - bh * 0.48, bw, bh * 0.18);
+          }
+        }
+        // Shimmering ditch water flow streaks rushing past outside the curbs
+        if (z < 64) {
+          const glL = this.project(-(rw + 0.42), z);
+          const glR = this.project(rw + 0.42, z);
+          const glW = Math.max(10, 38 * s);
+          ctx.fillStyle = `rgba(186, 230, 253, ${alpha * 1.45})`;
+          ctx.fillRect(glL.sx - glW, glL.sy, glW, Math.max(1.2, 2.4 * s));
+          ctx.fillRect(glR.sx, glR.sy, glW, Math.max(1.2, 2.4 * s));
+        }
+      } else if (scene.id === 'bush') {
+        // Subtle dappled tree-canopy shadow bands & sunlit flecks gliding across the park stone walkway
+        if (i % 2 === 0 && z < 64) {
+          ctx.fillStyle = `rgba(20, 40, 22, ${alpha * 0.42})`;
+          ctx.beginPath();
+          ctx.ellipse(pL.sx + (pR.sx - pL.sx) * 0.28, pL.sy, 38 * s, 6 * s, 0, 0, Math.PI * 2);
+          ctx.ellipse(pL.sx + (pR.sx - pL.sx) * 0.74, pL.sy + 3 * s, 32 * s, 5.5 * s, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (scene.id === 'paddy') {
+        // Full-scene paddy fields, water glints, bunds & roadside landmarks are already drawn in drawPaddyWalkingScene!
+      } else if (scene.id === 'mrt') {
+        // Overhead Taipei MRT recessed white LED ceiling light bars rushing past above your head!
+        if (i % 2 === 0 && z < 84) {
+          const cL = this.project(-0.52, z, MRT_CEILING_H);
+          const cR = this.project(0.52, z, MRT_CEILING_H);
+          if (cL.sy > -20) {
+            ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(0.7, s * 0.72) * distFade})`;
+            ctx.lineWidth = Math.max(1.5, 4.5 * s);
+            ctx.beginPath();
+            ctx.moveTo(cL.sx, cL.sy);
+            ctx.lineTo(cR.sx, cR.sy);
+            ctx.stroke();
+          }
+        }
+        // Glossy floor ceiling-light reflection pools & yellow tactile tile movement
+        const zNext = Math.max(3.1, z - step * 0.55);
+        const rL1 = this.project(-rw * 0.62, z);
+        const rL2 = this.project(-rw * 0.62, zNext);
+        const rR1 = this.project(rw * 0.62, z);
+        const rR2 = this.project(rw * 0.62, zNext);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 1.15})`;
+        ctx.lineWidth = Math.max(2, 9 * s * cs);
+        ctx.beginPath();
+        ctx.moveTo(rL1.sx, rL1.sy);
+        ctx.lineTo(rL2.sx, rL2.sy);
+        ctx.moveTo(rR1.sx, rR1.sy);
+        ctx.lineTo(rR2.sx, rR2.sy);
+        ctx.stroke();
       }
     }
 
-    // Subtle ~3-body-length bounded walking zone guide lines on road
+    // 2. Subtle ~3-body-length bounded walking zone guide lines on road
     const frontL = this.project(-rw * 0.84, PLAYER_BASE_Z + Z_LIMIT);
     const frontR = this.project(rw * 0.84, PLAYER_BASE_Z + Z_LIMIT);
     const backL = this.project(-rw * 0.84, PLAYER_BASE_Z - Z_LIMIT);
     const backR = this.project(rw * 0.84, PLAYER_BASE_Z - Z_LIMIT);
 
-    ctx.strokeStyle = scene.isIndoor ? 'rgba(37, 99, 235, 0.2)' : 'rgba(255, 255, 255, 0.18)';
+    ctx.strokeStyle = scene.isIndoor ? 'rgba(37, 99, 235, 0.22)' : 'rgba(255, 255, 255, 0.18)';
     ctx.lineWidth = 1.25;
     ctx.setLineDash([6, 7]);
     ctx.beginPath();
@@ -875,10 +1194,30 @@ export class StreetRenderer {
     ctx.restore();
   }
 
+  /** Helper to render a pre-baked photorealistic chroma-key obstacle sprite anchored cleanly at ground (x, y). */
+  private drawObstacleSprite(
+    spr: HTMLCanvasElement,
+    x: number,
+    y: number,
+    targetH: number,
+    flipX: 1 | -1 = 1,
+    anchorX = 0.5
+  ): void {
+    const ctx = this.ctx;
+    const aspect = spr.width / Math.max(1, spr.height);
+    const drawH = targetH;
+    const drawW = drawH * aspect;
+    ctx.save();
+    ctx.translate(x, y);
+    if (flipX < 0) ctx.scale(-1, 1);
+    ctx.drawImage(spr, -drawW * anchorX, -drawH, drawW, drawH);
+    ctx.restore();
+  }
+
   private drawObstacle(ob: ObstacleEntity, elapsed: number, scene: SceneConfig): void {
     const ctx = this.ctx;
     const pt = this.project(ob.x, ob.z, 0);
-    const s = pt.scale;
+    const s = pt.scale * this.metrics.charScale;
     const x = Math.round(pt.sx);
     const y = Math.round(pt.sy);
 
@@ -890,134 +1229,114 @@ export class StreetRenderer {
     ctx.save();
     if (fadeAlpha < 0.99) ctx.globalAlpha = fadeAlpha;
 
+    // Realistic double-layer ground contact shadow
     const sw = Math.max(8, ob.halfWidth * 245 * s);
     ctx.fillStyle = `rgba(15, 23, 42, ${photo.shadowAlpha * 0.55})`;
     ctx.beginPath();
-    ctx.ellipse(x + 4 * s, y + 1, sw * 0.66, Math.max(3, 10 * s), 0, 0, Math.PI * 2);
+    ctx.ellipse(x + 4 * s, y + 1, sw * 0.68, Math.max(3, 10 * s), 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = `rgba(15, 23, 42, ${photo.shadowAlpha})`;
     ctx.beginPath();
     ctx.ellipse(x, y, sw * 0.44, Math.max(2, 6 * s), 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.lineWidth = Math.max(0.75, 1.15 * s);
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
-
     switch (ob.kind) {
       case 'pole': {
-        const pw = Math.max(5, 24 * s);
-        const ph = Math.max(28, 250 * s);
-        ctx.fillStyle = '#7B848E';
-        ctx.fillRect(x - pw * 0.5, y - ph, pw, ph);
-        ctx.fillStyle = '#B8C0C8';
-        ctx.fillRect(x - pw * 0.42, y - ph, pw * 0.34, ph);
-        ctx.fillStyle = '#525B66';
-        ctx.fillRect(x + pw * 0.2, y - ph, pw * 0.3, ph);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
-        ctx.fillRect(x - pw * 0.5, y - ph * 0.18, pw, ph * 0.18);
-        const bandH = ph * 0.23;
-        ctx.fillStyle = '#EAB308';
-        ctx.fillRect(x - pw * 0.52, y - bandH * 1.35, pw * 1.04, bandH);
-        ctx.fillStyle = '#1E293B';
-        ctx.fillRect(x - pw * 0.52, y - bandH * 1.16, pw * 1.04, bandH * 0.18);
-        ctx.fillRect(x - pw * 0.52, y - bandH * 0.72, pw * 1.04, bandH * 0.18);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(x - pw * 1.35, y - ph + 12 * s, pw * 2.7, Math.max(2.5, 6.5 * s));
-        ctx.fillStyle = '#E2E8F0';
-        ctx.fillRect(x - pw * 1.1, y - ph + 6 * s, pw * 0.32, Math.max(2.5, 6 * s));
-        ctx.fillRect(x + pw * 0.78, y - ph + 6 * s, pw * 0.32, Math.max(2.5, 6 * s));
+        const spr = this.sprites.obPole;
+        if (spr && spr.width > 0) {
+          // Flip so overhead cables extend outward toward sidewalk edge; anchor base shaft cleanly at x
+          this.drawObstacleSprite(spr, x, y + 2 * s, Math.max(38, 310 * s), ob.side > 0 ? 1 : -1, 0.45);
+        } else {
+          const pw = Math.max(5, 24 * s);
+          const ph = Math.max(28, 250 * s);
+          ctx.fillStyle = '#7B848E';
+          ctx.fillRect(x - pw * 0.5, y - ph, pw, ph);
+        }
         break;
       }
       case 'transformer': {
-        const bw = Math.max(12, 74 * s);
-        const bh = Math.max(14, 84 * s);
-        const sideW = bw * 0.18;
-        ctx.fillStyle = '#94A3B8';
-        ctx.fillRect(x - bw * 0.54, y - bh * 0.16, bw * 1.08, bh * 0.16);
-        ctx.fillStyle = '#64748B';
-        ctx.fillRect(x + bw * 0.36, y - bh * 0.16, sideW, bh * 0.16);
-        ctx.fillStyle = '#166534';
-        ctx.fillRect(x - bw * 0.5, y - bh, bw, bh * 0.84);
-        ctx.fillStyle = '#14532D';
-        ctx.fillRect(x + bw * 0.32, y - bh, sideW, bh * 0.84);
-        ctx.fillStyle = '#22C55E';
-        ctx.fillRect(x - bw * 0.5, y - bh, bw, Math.max(2, 4 * s));
-        ctx.fillStyle = '#BAE6FD';
-        ctx.fillRect(x - bw * 0.42, y - bh * 0.86, bw * 0.68, bh * 0.48);
-        ctx.fillStyle = '#15803D';
-        ctx.beginPath();
-        ctx.moveTo(x - bw * 0.42, y - bh * 0.38);
-        ctx.lineTo(x - bw * 0.16, y - bh * 0.64);
-        ctx.lineTo(x + bw * 0.08, y - bh * 0.49);
-        ctx.lineTo(x + bw * 0.26, y - bh * 0.66);
-        ctx.lineTo(x + bw * 0.26, y - bh * 0.38);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = '#FACC15';
-        ctx.beginPath();
-        ctx.moveTo(x - bw * 0.08, y - bh * 0.79);
-        ctx.lineTo(x - bw * 0.2, y - bh * 0.57);
-        ctx.lineTo(x + bw * 0.04, y - bh * 0.57);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeRect(x - bw * 0.5, y - bh, bw, bh * 0.84);
+        const spr = this.sprites.obTransformer;
+        if (spr && spr.width > 0) {
+          this.drawObstacleSprite(spr, x, y + 3 * s, Math.max(22, 134 * s), ob.side > 0 ? 1 : -1, 0.5);
+        } else {
+          const bw = Math.max(12, 74 * s);
+          const bh = Math.max(14, 84 * s);
+          ctx.fillStyle = '#166534';
+          ctx.fillRect(x - bw * 0.5, y - bh, bw, bh);
+        }
         break;
       }
       case 'scooter': {
-        const bw = Math.max(12, 62 * s);
-        const bh = Math.max(15, 76 * s);
-        ctx.fillStyle = '#111827';
-        ctx.fillRect(x - bw * 0.15, y - bh * 0.34, bw * 0.3, bh * 0.34);
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(x + bw * 0.16, y - bh * 0.26, bw * 0.16, bh * 0.14);
-        const bodyCol = ob.id % 3 === 0 ? '#B91C1C' : ob.id % 3 === 1 ? '#1E3A8A' : '#E2E8F0';
-        const hiCol = ob.id % 3 === 0 ? '#EF4444' : ob.id % 3 === 1 ? '#3B82F6' : '#FFFFFF';
-        ctx.fillStyle = bodyCol;
-        ctx.beginPath();
-        ctx.roundRect(x - bw * 0.42, y - bh * 0.82, bw * 0.84, bh * 0.56, 9 * s);
-        ctx.fill();
-        ctx.fillStyle = hiCol;
-        ctx.globalAlpha *= 0.45;
-        ctx.fillRect(x - bw * 0.32, y - bh * 0.78, bw * 0.24, bh * 0.44);
-        ctx.globalAlpha = fadeAlpha;
-        ctx.fillStyle = '#1E293B';
-        ctx.beginPath();
-        ctx.roundRect(x - bw * 0.32, y - bh * 0.92, bw * 0.64, bh * 0.22, 6 * s);
-        ctx.fill();
-        ctx.fillStyle = '#DC2626';
-        ctx.fillRect(x - bw * 0.18, y - bh * 0.66, bw * 0.36, bh * 0.11);
-        ctx.fillStyle = '#F59E0B';
-        ctx.fillRect(x - bw * 0.32, y - bh * 0.65, bw * 0.11, bh * 0.09);
-        ctx.fillRect(x + bw * 0.21, y - bh * 0.65, bw * 0.11, bh * 0.09);
-        ctx.fillStyle = '#F8FAFC';
-        ctx.fillRect(x - bw * 0.22, y - bh * 0.48, bw * 0.44, bh * 0.17);
-        ctx.fillStyle = '#1E293B';
-        ctx.fillRect(x - bw * 0.16, y - bh * 0.42, bw * 0.32, Math.max(1.5, 3 * s));
-        ctx.strokeStyle = '#334155';
-        ctx.lineWidth = Math.max(1.2, 2.4 * s);
-        ctx.beginPath();
-        ctx.moveTo(x - bw * 0.3, y - bh * 0.84);
-        ctx.lineTo(x - bw * 0.5, y - bh * 1.04);
-        ctx.moveTo(x + bw * 0.3, y - bh * 0.84);
-        ctx.lineTo(x + bw * 0.5, y - bh * 1.04);
-        ctx.stroke();
+        const spr = this.sprites.obScooter;
+        if (spr && spr.width > 0) {
+          this.drawObstacleSprite(spr, x, y + 3 * s, Math.max(22, 126 * s), ob.side > 0 ? 1 : -1, 0.5);
+        } else {
+          const bw = Math.max(12, 62 * s);
+          const bh = Math.max(15, 76 * s);
+          ctx.fillStyle = '#991B1B';
+          ctx.fillRect(x - bw * 0.4, y - bh, bw * 0.8, bh);
+        }
+        break;
+      }
+      case 'bench': {
+        const spr = this.sprites.obBench;
+        if (spr && spr.width > 0) {
+          this.drawObstacleSprite(spr, x, y + 2 * s, Math.max(18, 92 * s), 1, 0.5);
+        } else {
+          const bw = Math.max(14, 76 * s);
+          const bh = Math.max(12, 50 * s);
+          ctx.fillStyle = '#78350F';
+          ctx.fillRect(x - bw * 0.5, y - bh, bw, bh);
+        }
+        break;
+      }
+      case 'cart': {
+        const spr = this.sprites.obTruck;
+        if (spr && spr.width > 0) {
+          this.drawObstacleSprite(spr, x, y + 3 * s, Math.max(26, 152 * s), 1, 0.5);
+        } else {
+          const bw = Math.max(16, 86 * s);
+          const bh = Math.max(16, 76 * s);
+          ctx.fillStyle = '#0369A1';
+          ctx.fillRect(x - bw * 0.5, y - bh, bw, bh);
+        }
+        break;
+      }
+      case 'pedestrian': {
+        const spr = this.sprites.obCommuter;
+        const walkBob = Math.abs(Math.sin(elapsed * 6.8 + ob.id * 1.7)) * 3.5 * s;
+        if (spr && spr.width > 0) {
+          this.drawObstacleSprite(
+            spr,
+            x,
+            y - walkBob + 2 * s,
+            Math.max(28, 196 * s),
+            ob.id % 2 === 0 ? 1 : -1,
+            0.5
+          );
+        } else {
+          const r = Math.max(6, 21 * s);
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(x - r, y - r * 3.5, r * 2, r * 3.5);
+        }
         break;
       }
       case 'pot': {
-        const bw = Math.max(10, 50 * s);
-        const bh = Math.max(12, 56 * s);
+        const bw = Math.max(10, 52 * s);
+        const bh = Math.max(12, 58 * s);
         const twigSpr = this.sprites.twigBurst;
         if (twigSpr && twigSpr.width > 0) {
-          const fw = bw * 1.45;
+          const fw = bw * 1.5;
           const fh = fw * (twigSpr.height / twigSpr.width);
           ctx.drawImage(twigSpr, x - fw * 0.5, y - bh * 0.44 - fh * 0.85, fw, fh);
-        } else {
-          ctx.fillStyle = '#14532D';
-          ctx.beginPath();
-          ctx.arc(x, y - bh * 0.86, bw * 0.38, 0, Math.PI * 2);
-          ctx.fill();
         }
-        ctx.fillStyle = '#8C3B1A';
+        // Cylindrical terracotta gradient shading
+        const potGrad = ctx.createLinearGradient(x - bw * 0.42, y, x + bw * 0.42, y);
+        potGrad.addColorStop(0, '#7C2D12');
+        potGrad.addColorStop(0.32, '#C2592B');
+        potGrad.addColorStop(0.7, '#9A3412');
+        potGrad.addColorStop(1, '#5C1E0B');
+        ctx.fillStyle = potGrad;
         ctx.beginPath();
         ctx.moveTo(x - bw * 0.4, y - bh * 0.5);
         ctx.lineTo(x + bw * 0.4, y - bh * 0.5);
@@ -1025,34 +1344,29 @@ export class StreetRenderer {
         ctx.lineTo(x - bw * 0.28, y);
         ctx.closePath();
         ctx.fill();
-        ctx.fillStyle = '#B4532A';
-        ctx.beginPath();
-        ctx.moveTo(x - bw * 0.38, y - bh * 0.5);
-        ctx.lineTo(x + bw * 0.06, y - bh * 0.5);
-        ctx.lineTo(x + bw * 0.02, y);
-        ctx.lineTo(x - bw * 0.26, y);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = '#7C2D12';
-        ctx.fillRect(x - bw * 0.45, y - bh * 0.56, bw * 0.9, bh * 0.1);
+        ctx.fillStyle = '#8C3515';
+        ctx.fillRect(x - bw * 0.45, y - bh * 0.57, bw * 0.9, bh * 0.11);
+        ctx.fillStyle = 'rgba(255, 237, 213, 0.25)';
+        ctx.fillRect(x - bw * 0.45, y - bh * 0.57, bw * 0.9, Math.max(1, 2 * s));
         break;
       }
       case 'tree': {
-        const tw = Math.max(7, 26 * s);
-        const th = Math.max(24, 162 * s);
-        // Weathered bark trunk with root flare and bark striations
-        ctx.fillStyle = '#3F2D20';
+        const tw = Math.max(7, 28 * s);
+        const th = Math.max(24, 174 * s);
+        // Cylindrical weathered bark trunk with realistic light-to-shadow gradient
+        const barkGrad = ctx.createLinearGradient(x - tw * 0.55, y, x + tw * 0.55, y);
+        barkGrad.addColorStop(0, '#2B1E14');
+        barkGrad.addColorStop(0.32, '#694E38');
+        barkGrad.addColorStop(0.68, '#4A3423');
+        barkGrad.addColorStop(1, '#23170F');
+        ctx.fillStyle = barkGrad;
         ctx.beginPath();
         ctx.moveTo(x - tw * 0.62, y);
-        ctx.lineTo(x - tw * 0.42, y - th * 0.68);
-        ctx.lineTo(x + tw * 0.42, y - th * 0.68);
+        ctx.lineTo(x - tw * 0.4, y - th * 0.68);
+        ctx.lineTo(x + tw * 0.4, y - th * 0.68);
         ctx.lineTo(x + tw * 0.62, y);
         ctx.closePath();
         ctx.fill();
-        ctx.fillStyle = '#5C4330';
-        ctx.fillRect(x - tw * 0.34, y - th * 0.68, tw * 0.3, th * 0.66);
-        ctx.fillStyle = '#2B1E14';
-        ctx.fillRect(x + tw * 0.18, y - th * 0.68, tw * 0.22, th * 0.68);
         // Photorealistic tropical foliage canopy using pre-baked leafy sprite
         const twigSpr = this.sprites.twigBurst;
         if (twigSpr && twigSpr.width > 0) {
@@ -1064,149 +1378,255 @@ export class StreetRenderer {
           ctx.scale(-0.82, 0.82);
           ctx.drawImage(twigSpr, -cw * 0.5, -ch * 0.5, cw, ch);
           ctx.restore();
-        } else {
-          ctx.fillStyle = '#1E4620';
-          ctx.beginPath();
-          ctx.ellipse(x, y - th * 0.85, tw * 1.6, tw * 1.1, 0, 0, Math.PI * 2);
-          ctx.fill();
         }
         break;
       }
-      case 'bench': {
-        const bw = Math.max(14, 76 * s);
-        const bh = Math.max(12, 50 * s);
-        ctx.fillStyle = '#1E293B';
-        ctx.fillRect(x - bw * 0.44, y - bh * 0.34, bw * 0.1, bh * 0.34);
-        ctx.fillRect(x + bw * 0.34, y - bh * 0.34, bw * 0.1, bh * 0.34);
-        ctx.fillStyle = '#78350F';
-        ctx.fillRect(x - bw * 0.5, y - bh, bw, bh * 0.15);
-        ctx.fillRect(x - bw * 0.5, y - bh * 0.78, bw, bh * 0.15);
-        ctx.fillStyle = '#B45309';
-        ctx.fillRect(x - bw * 0.5, y - bh * 0.52, bw, bh * 0.19);
-        ctx.fillStyle = 'rgba(254, 243, 199, 0.25)';
-        ctx.fillRect(x - bw * 0.5, y - bh * 0.52, bw, Math.max(1.5, 3 * s));
-        break;
-      }
-      case 'cart': {
-        const bw = Math.max(16, 86 * s);
-        const bh = Math.max(16, 76 * s);
-        ctx.fillStyle = '#111827';
-        ctx.fillRect(x - bw * 0.42, y - bh * 0.24, bw * 0.18, bh * 0.24);
-        ctx.fillRect(x + bw * 0.24, y - bh * 0.24, bw * 0.18, bh * 0.24);
-        ctx.fillStyle = '#0369A1';
-        ctx.fillRect(x - bw * 0.5, y - bh * 0.74, bw, bh * 0.52);
-        ctx.fillStyle = '#0284C7';
-        ctx.fillRect(x - bw * 0.5, y - bh * 0.74, bw * 0.65, bh * 0.52);
-        ctx.fillStyle = '#E0F2FE';
-        ctx.fillRect(x - bw * 0.4, y - bh, bw * 0.8, bh * 0.28);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(x - bw * 0.34, y - bh * 0.94, bw * 0.68, bh * 0.16);
-        ctx.fillStyle = '#DC2626';
-        ctx.fillRect(x - bw * 0.45, y - bh * 0.36, bw * 0.17, bh * 0.09);
-        ctx.fillRect(x + bw * 0.28, y - bh * 0.36, bw * 0.17, bh * 0.09);
-        break;
-      }
       case 'cone': {
-        const bw = Math.max(8, 38 * s);
-        const bh = Math.max(12, 52 * s);
-        ctx.fillStyle = '#1E293B';
-        ctx.fillRect(x - bw * 0.52, y - bh * 0.12, bw * 1.04, bh * 0.12);
-        ctx.fillStyle = '#EA580C';
+        const bw = Math.max(9, 42 * s);
+        const bh = Math.max(13, 60 * s);
+        // Heavy black rubber octagon base
+        ctx.fillStyle = '#18181B';
         ctx.beginPath();
-        ctx.moveTo(x - bw * 0.44, y - bh * 0.1);
-        ctx.lineTo(x + bw * 0.44, y - bh * 0.1);
-        ctx.lineTo(x + bw * 0.11, y - bh);
-        ctx.lineTo(x - bw * 0.11, y - bh);
-        ctx.closePath();
+        ctx.roundRect(x - bw * 0.54, y - bh * 0.13, bw * 1.08, bh * 0.13, 2 * s);
         ctx.fill();
-        ctx.fillStyle = '#FB923C';
+        // Realistic cylindrical conical orange gradient
+        const coneGrad = ctx.createLinearGradient(x - bw * 0.44, y, x + bw * 0.44, y);
+        coneGrad.addColorStop(0, '#9A3412');
+        coneGrad.addColorStop(0.35, '#F97316');
+        coneGrad.addColorStop(0.65, '#EA580C');
+        coneGrad.addColorStop(1, '#7C2D12');
+        ctx.fillStyle = coneGrad;
         ctx.beginPath();
-        ctx.moveTo(x - bw * 0.4, y - bh * 0.1);
-        ctx.lineTo(x, y - bh * 0.1);
-        ctx.lineTo(x, y - bh);
+        ctx.moveTo(x - bw * 0.42, y - bh * 0.11);
+        ctx.lineTo(x + bw * 0.42, y - bh * 0.11);
+        ctx.lineTo(x + bw * 0.1, y - bh);
         ctx.lineTo(x - bw * 0.1, y - bh);
         ctx.closePath();
         ctx.fill();
-        ctx.fillStyle = '#F8FAFC';
-        ctx.fillRect(x - bw * 0.24, y - bh * 0.56, bw * 0.48, bh * 0.17);
+        // Reflective silver-white safety collar with curved sheen
+        const refGrad = ctx.createLinearGradient(x - bw * 0.28, y, x + bw * 0.28, y);
+        refGrad.addColorStop(0, '#94A3B8');
+        refGrad.addColorStop(0.38, '#FFFFFF');
+        refGrad.addColorStop(0.75, '#CBD5E1');
+        refGrad.addColorStop(1, '#64748B');
+        ctx.fillStyle = refGrad;
+        ctx.beginPath();
+        ctx.moveTo(x - bw * 0.27, y - bh * 0.42);
+        ctx.lineTo(x + bw * 0.27, y - bh * 0.42);
+        ctx.lineTo(x + bw * 0.2, y - bh * 0.64);
+        ctx.lineTo(x - bw * 0.2, y - bh * 0.64);
+        ctx.closePath();
+        ctx.fill();
         break;
       }
       case 'pillar': {
         const topPt = this.project(ob.x, ob.z, MRT_CEILING_H);
-        const pw = Math.max(14, 70 * s);
+        const pw = Math.max(14, 72 * s);
         const topY = Math.round(topPt.sy);
-        const ph = Math.max(24, y - topY);
+        const ph = Math.max(28, y - topY);
 
-        ctx.fillStyle = '#B8C2CC';
+        // Subtle glossy terrazzo floor reflection beneath the MRT steel column
+        const refH = Math.min(48 * s, ph * 0.22);
+        const floorRef = ctx.createLinearGradient(x, y, x, y + refH);
+        floorRef.addColorStop(0, 'rgba(71, 85, 105, 0.24)');
+        floorRef.addColorStop(1, 'rgba(71, 85, 105, 0)');
+        ctx.fillStyle = floorRef;
+        ctx.fillRect(x - pw * 0.48, y, pw * 0.96, refH);
+
+        // Brushed stainless-steel Taipei MRT cylindrical column gradient reaching the station ceiling
+        const metalGrad = ctx.createLinearGradient(x - pw * 0.5, topY, x + pw * 0.5, topY);
+        metalGrad.addColorStop(0, '#64748B');
+        metalGrad.addColorStop(0.24, '#E2E8F0');
+        metalGrad.addColorStop(0.45, '#F8FAFC');
+        metalGrad.addColorStop(0.72, '#94A3B8');
+        metalGrad.addColorStop(1, '#475569');
+        ctx.fillStyle = metalGrad;
         ctx.fillRect(x - pw * 0.5, topY, pw, ph);
-        ctx.fillStyle = '#E5ECF2';
-        ctx.fillRect(x - pw * 0.36, topY, pw * 0.32, ph);
-        ctx.fillStyle = '#8B97A5';
-        ctx.fillRect(x + pw * 0.22, topY, pw * 0.28, ph);
 
-        const collarH = Math.max(4, 13 * s);
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(x - pw * 0.54, topY, pw * 1.08, collarH);
+        // Recessed ceiling & dark granite baseboard steel collars
+        const collarH = Math.max(4, 14 * s);
         ctx.fillStyle = '#334155';
-        ctx.fillRect(x - pw * 0.53, y - collarH * 1.05, pw * 1.06, collarH * 1.05);
+        ctx.fillRect(x - pw * 0.54, topY, pw * 1.08, collarH);
+        ctx.fillStyle = '#1E293B';
+        ctx.fillRect(x - pw * 0.53, y - collarH * 1.1, pw * 1.06, collarH * 1.1);
 
-        const bandY = Math.round(topY + ph * 0.38);
-        const bandH = Math.max(5, ph * 0.11);
-        ctx.fillStyle = '#1D4ED8';
+        // Iconic Taipei MRT Bannan Blue + Songshan Green line band with specular gleam
+        const bandY = Math.round(topY + ph * 0.5);
+        const bandH = Math.max(5, ph * 0.085);
+        const blueGrad = ctx.createLinearGradient(x - pw * 0.5, bandY, x + pw * 0.5, bandY);
+        blueGrad.addColorStop(0, '#1E3A8A');
+        blueGrad.addColorStop(0.35, '#2563EB');
+        blueGrad.addColorStop(0.7, '#1D4ED8');
+        blueGrad.addColorStop(1, '#172554');
+        ctx.fillStyle = blueGrad;
         ctx.fillRect(x - pw * 0.5, bandY, pw, bandH);
         ctx.fillStyle = '#15803D';
         ctx.fillRect(x - pw * 0.5, bandY + bandH, pw, Math.max(2, bandH * 0.22));
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-        ctx.fillRect(x - pw * 0.24, bandY + bandH * 0.36, pw * 0.48, Math.max(2, bandH * 0.24));
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.fillRect(x - pw * 0.22, bandY + bandH * 0.36, pw * 0.44, Math.max(2, bandH * 0.22));
         break;
       }
       case 'stanchion': {
-        const bw = Math.max(12, 60 * s);
-        const bh = Math.max(14, 60 * s);
-        ctx.fillStyle = '#94A3B8';
-        ctx.fillRect(x - bw * 0.46, y - bh, Math.max(3, 7 * s), bh);
-        ctx.fillRect(x + bw * 0.38, y - bh, Math.max(3, 7 * s), bh);
-        ctx.fillStyle = '#E2E8F0';
-        ctx.fillRect(x - bw * 0.45, y - bh, Math.max(1.5, 2.5 * s), bh);
-        ctx.fillRect(x + bw * 0.39, y - bh, Math.max(1.5, 2.5 * s), bh);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(x - bw * 0.53, y - 5 * s, bw * 0.22, 5 * s);
-        ctx.fillRect(x + bw * 0.31, y - 5 * s, bw * 0.22, 5 * s);
-        ctx.fillStyle = '#1D4ED8';
-        ctx.fillRect(x - bw * 0.42, y - bh * 0.88, bw * 0.84, Math.max(3, 8 * s));
-        ctx.fillStyle = '#EAB308';
+        const bw = Math.max(12, 66 * s);
+        const bh = Math.max(14, 68 * s);
+        const postW = Math.max(3, 6.5 * s);
+        // Brushed chrome stanchion posts + heavy weighted bases
+        for (const px of [x - bw * 0.44, x + bw * 0.44 - postW]) {
+          const pGrad = ctx.createLinearGradient(px, y, px + postW, y);
+          pGrad.addColorStop(0, '#475569');
+          pGrad.addColorStop(0.4, '#F1F5F9');
+          pGrad.addColorStop(1, '#334155');
+          ctx.fillStyle = pGrad;
+          ctx.fillRect(px, y - bh, postW, bh);
+          ctx.fillStyle = '#1E293B';
+          ctx.beginPath();
+          ctx.ellipse(px + postW * 0.5, y - 2 * s, bw * 0.14, Math.max(2.5, 4.5 * s), 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Woven navy blue retractable queue belt with subtle drape
+        ctx.strokeStyle = '#1D4ED8';
+        ctx.lineWidth = Math.max(3, 7.5 * s);
         ctx.beginPath();
-        ctx.moveTo(x - bw * 0.19, y);
-        ctx.lineTo(x + bw * 0.19, y);
-        ctx.lineTo(x + bw * 0.11, y - bh * 0.62);
-        ctx.lineTo(x - bw * 0.11, y - bh * 0.62);
+        ctx.moveTo(x - bw * 0.42, y - bh * 0.86);
+        ctx.quadraticCurveTo(x, y - bh * 0.8, x + bw * 0.42, y - bh * 0.86);
+        ctx.stroke();
+        // Realistic yellow A-frame wet-floor caution sign
+        const signGrad = ctx.createLinearGradient(x - bw * 0.2, y, x + bw * 0.2, y);
+        signGrad.addColorStop(0, '#CA8A04');
+        signGrad.addColorStop(0.45, '#FACC15');
+        signGrad.addColorStop(1, '#A16207');
+        ctx.fillStyle = signGrad;
+        ctx.beginPath();
+        ctx.moveTo(x - bw * 0.2, y);
+        ctx.lineTo(x + bw * 0.2, y);
+        ctx.lineTo(x + bw * 0.11, y - bh * 0.64);
+        ctx.lineTo(x - bw * 0.11, y - bh * 0.64);
         ctx.closePath();
         ctx.fill();
-        break;
-      }
-      case 'pedestrian': {
-        const r = Math.max(6, 21 * s);
-        const walkSwing = Math.sin(elapsed * 7.2 + ob.id * 1.7) * 5 * s;
         ctx.fillStyle = '#1E293B';
-        ctx.fillRect(x - r * 0.52, y - r * 1.2 + walkSwing, r * 0.42, r * 1.2);
-        ctx.fillRect(x + r * 0.1, y - r * 1.2 - walkSwing, r * 0.42, r * 1.2);
-        ctx.fillStyle = ob.id % 2 === 0 ? '#334155' : '#475569';
-        ctx.beginPath();
-        ctx.roundRect(x - r * 0.88, y - r * 3.1, r * 1.76, r * 2.02, 6 * s);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-        ctx.fillRect(x - r * 0.72, y - r * 3.0, r * 0.52, r * 1.8);
-        ctx.fillStyle = '#38BDF8';
-        ctx.fillRect(x + r * 0.42, y - r * 2.45, r * 0.44, r * 0.58);
-        ctx.fillStyle = '#1E293B';
-        ctx.beginPath();
-        ctx.arc(x, y - r * 3.76, r * 0.7, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(x - bw * 0.05, y - bh * 0.44, bw * 0.1, bh * 0.14);
         break;
       }
     }
 
     ctx.restore();
+  }
+
+  /**
+   * Silhouette-masked wet & muddy composite on a single reusable tiny offscreen canvas (zero GC allocations!).
+   * Uses `source-atop` so soaked cloth darkening, animated dripping water streaks, and layered rice-paddy mud
+   * conform 100% cleanly inside the student's real photographed outline.
+   */
+  private composeWetMudSprite(
+    baseSprite: HTMLCanvasElement,
+    w: WalkerState,
+    elapsed: number
+  ): HTMLCanvasElement {
+    const fw = Math.min(220, Math.max(32, baseSprite.width));
+    const fh = Math.min(280, Math.max(32, Math.round((fw / Math.max(1, baseSprite.width)) * baseSprite.height)));
+    if (!this.fxCanvas) this.fxCanvas = document.createElement('canvas');
+    if (this.fxCanvas.width !== fw || this.fxCanvas.height !== fh) {
+      this.fxCanvas.width = fw;
+      this.fxCanvas.height = fh;
+    }
+    const fctx = this.fxCanvas.getContext('2d');
+    if (!fctx) return baseSprite;
+
+    fctx.globalCompositeOperation = 'source-over';
+    fctx.clearRect(0, 0, fw, fh);
+    fctx.drawImage(baseSprite, 0, 0, fw, fh);
+
+    // Everything painted now clips strictly inside the student's real photographed body!
+    fctx.globalCompositeOperation = 'source-atop';
+
+    // 1. SOAKED WET EFFECT (全身濕答答): soggy darkened uniform + animated sliding water rivulets
+    if (w.wetTimer > 0) {
+      const wetStrength = Math.min(1, w.wetTimer / 2.6);
+      const soakGrad = fctx.createLinearGradient(0, 0, 0, fh);
+      soakGrad.addColorStop(0, `rgba(12, 34, 62, ${0.38 * wetStrength})`);
+      soakGrad.addColorStop(0.45, `rgba(18, 52, 86, ${0.34 * wetStrength})`);
+      soakGrad.addColorStop(1, `rgba(15, 38, 66, ${0.46 * wetStrength})`);
+      fctx.fillStyle = soakGrad;
+      fctx.fillRect(0, 0, fw, fh);
+
+      // Animated glistening vertical water rivulets sliding down hair, backpack, shirt & calves
+      fctx.strokeStyle = `rgba(224, 242, 254, ${0.52 * wetStrength})`;
+      fctx.lineWidth = Math.max(1.5, fw * 0.018);
+      fctx.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        const rx = fw * (0.22 + i * 0.115);
+        const phase = (elapsed * (1.25 + (i % 3) * 0.35) + i * 0.31) % 1;
+        const ry = fh * (0.08 + phase * 0.82);
+        const len = fh * (0.09 + (i % 2) * 0.05);
+        fctx.beginPath();
+        fctx.moveTo(rx, ry);
+        fctx.lineTo(rx, ry + len);
+        fctx.stroke();
+      }
+
+      // Wet glossy specular sheen highlights across shoulders & backpack
+      fctx.fillStyle = `rgba(186, 230, 253, ${0.22 * wetStrength})`;
+      fctx.beginPath();
+      fctx.ellipse(fw * 0.48, fh * 0.36, fw * 0.24, fh * 0.09, -0.15, 0, Math.PI * 2);
+      fctx.fill();
+    }
+
+    // 2. THICK RICE-PADDY MUD EFFECT (全身糊滿泥巴): layered dark silt, clay splatters & muddy shoes/legs
+    if (w.muddyTimer > 0) {
+      const mudStrength = Math.min(1, w.muddyTimer / 2.8);
+
+      // Heavy bottom-up mud wading coat over sneakers, socks, calves & shorts
+      const mudCoat = fctx.createLinearGradient(0, fh * 0.42, 0, fh);
+      mudCoat.addColorStop(0, `rgba(92, 64, 36, 0)`);
+      mudCoat.addColorStop(0.32, `rgba(92, 64, 36, ${0.58 * mudStrength})`);
+      mudCoat.addColorStop(0.7, `rgba(68, 45, 24, ${0.84 * mudStrength})`);
+      mudCoat.addColorStop(1, `rgba(52, 34, 18, ${0.92 * mudStrength})`);
+      fctx.fillStyle = mudCoat;
+      fctx.fillRect(0, fh * 0.42, fw, fh * 0.58);
+
+      // Asymmetric organic mud smears & splatters across backpack, uniform back, sleeves & hair!
+      const smears: ReadonlyArray<[number, number, number, number, number, string]> = [
+        [0.36, 0.52, 0.22, 0.11, 0.25, `rgba(74, 50, 26, ${0.82 * mudStrength})`],
+        [0.64, 0.44, 0.18, 0.09, -0.3, `rgba(92, 64, 34, ${0.78 * mudStrength})`],
+        [0.44, 0.34, 0.16, 0.08, 0.18, `rgba(64, 42, 22, ${0.74 * mudStrength})`],
+        [0.58, 0.26, 0.13, 0.07, -0.22, `rgba(82, 56, 30, ${0.7 * mudStrength})`],
+        [0.34, 0.15, 0.14, 0.06, 0.12, `rgba(72, 48, 25, ${0.64 * mudStrength})`],
+        [0.52, 0.66, 0.24, 0.12, -0.1, `rgba(58, 38, 19, ${0.86 * mudStrength})`],
+      ];
+      for (const [cx, cy, rx, ry, rot, col] of smears) {
+        fctx.fillStyle = col;
+        fctx.beginPath();
+        fctx.ellipse(fw * cx, fh * cy, fw * rx, fh * ry, rot, 0, Math.PI * 2);
+        fctx.fill();
+      }
+
+      // Chunky textured mud flecks + fresh glossy mud drips sliding slowly down the back
+      fctx.fillStyle = `rgba(45, 28, 14, ${0.82 * mudStrength})`;
+      for (let k = 0; k < 10; k++) {
+        const fx = fw * (0.24 + ((k * 37) % 56) / 100);
+        const fy = fh * (0.14 + ((k * 53) % 78) / 100);
+        const fr = Math.max(1.8, fw * (0.016 + (k % 3) * 0.01));
+        fctx.beginPath();
+        fctx.arc(fx, fy, fr, 0, Math.PI * 2);
+        fctx.fill();
+      }
+      // Animated slow mud ooze drips
+      fctx.strokeStyle = `rgba(68, 45, 24, ${0.72 * mudStrength})`;
+      fctx.lineWidth = Math.max(2, fw * 0.024);
+      fctx.lineCap = 'round';
+      for (let d = 0; d < 3; d++) {
+        const dx = fw * (0.32 + d * 0.18);
+        const dPhase = (elapsed * 0.62 + d * 0.33) % 1;
+        const dy = fh * (0.28 + dPhase * 0.56);
+        fctx.beginPath();
+        fctx.moveTo(dx, dy);
+        fctx.lineTo(dx, dy + fh * 0.075);
+        fctx.stroke();
+      }
+    }
+
+    fctx.globalCompositeOperation = 'source-over';
+    return this.fxCanvas;
   }
 
   // =========================================================================
@@ -1232,7 +1652,7 @@ export class StreetRenderer {
     const scrambleProgress = isScrambling ? 1 - w.scrambleTimer / 1.28 : 0;
     const photo = SCENE_PHOTOS[state.sceneId];
 
-    // Pick photorealistic pre-baked transparent student sprite
+    // Pick photorealistic pre-baked transparent student sprite WITH MATCHING ORANGE (P1) / BLUE (P2) BACKPACK!
     let sprite: HTMLCanvasElement | undefined = isP1 ? this.sprites.p1Walk : this.sprites.p2Walk;
     let flipX: 1 | -1 = 1;
     let targetH = 190 * s;
@@ -1240,7 +1660,7 @@ export class StreetRenderer {
     let tilt = Math.max(-0.22, Math.min(0.22, w.vx * 0.065));
 
     if (w.fallTimer > 0) {
-      sprite = this.sprites.fallPose ?? sprite;
+      sprite = (isP1 ? this.sprites.p1Fall : this.sprites.p2Fall) ?? sprite;
       flipX = w.fallSide;
       targetH = 132 * s;
       if (w.fallType === 'ditch') {
@@ -1256,8 +1676,8 @@ export class StreetRenderer {
       shadowScaleX = 1.3;
     } else if (isScrambling) {
       if (scrambleProgress < 0.56) {
-        // Phase 1: Real sprawled sitting pose rubbing bumped head!
-        sprite = this.sprites.fallPose ?? sprite;
+        // Phase 1: Real sprawled sitting pose rubbing bumped head (matching backpack!)
+        sprite = (isP1 ? this.sprites.p1Fall : this.sprites.p2Fall) ?? sprite;
         flipX = w.scrambleSide;
         targetH = 134 * s;
         y += Math.round(6 * s);
@@ -1271,8 +1691,8 @@ export class StreetRenderer {
         shadowScaleX = 1.35 - riseT * 0.35;
       }
     } else if (isLaughing) {
-      // Pointing & clutching belly laughing hysterically toward the crashed friend!
-      sprite = this.sprites.laughPose ?? sprite;
+      // Pointing & clutching belly laughing hysterically toward the crashed friend (matching backpack!)
+      sprite = (isP1 ? this.sprites.p1Laugh : this.sprites.p2Laugh) ?? sprite;
       flipX = other.x >= w.x ? 1 : -1;
       targetH = 188 * s;
       const laughBounce = Math.abs(Math.sin(state.elapsed * 20));
@@ -1281,7 +1701,28 @@ export class StreetRenderer {
       shadowScaleX = 1.15;
     }
 
-    // 1. Soft realistic double-layer ground contact shadow
+    // 1. Soft realistic double-layer ground contact shadow (+ wet puddle / mud splat ring underfoot!)
+    if (w.wetTimer > 0 && w.fallTimer <= 0) {
+      const puddleA = Math.min(0.45, (w.wetTimer / 3.5) * 0.45);
+      const rippleP = (state.elapsed * 1.9 + (isP1 ? 0 : 0.5)) % 1;
+      ctx.fillStyle = `rgba(14, 116, 144, ${puddleA * 0.65})`;
+      ctx.beginPath();
+      ctx.ellipse(x, pt.sy + 3, (38 + rippleP * 8) * s, (12.5 + rippleP * 2.5) * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(186, 230, 253, ${puddleA * (1 - rippleP) * 1.4})`;
+      ctx.lineWidth = Math.max(1.2, 2.2 * s);
+      ctx.beginPath();
+      ctx.ellipse(x, pt.sy + 3, (22 + rippleP * 28) * s, (7 + rippleP * 9) * s, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (w.muddyTimer > 0 && w.fallTimer <= 0) {
+      const mudA = Math.min(0.55, (w.muddyTimer / 3.5) * 0.55);
+      ctx.fillStyle = `rgba(68, 45, 24, ${mudA})`;
+      ctx.beginPath();
+      ctx.ellipse(x - 10 * s, pt.sy + 4, 24 * s, 8 * s, 0.15, 0, Math.PI * 2);
+      ctx.ellipse(x + 14 * s, pt.sy + 5, 19 * s, 6.5 * s, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.fillStyle = `rgba(15, 23, 42, ${photo.shadowAlpha * 0.52})`;
     ctx.beginPath();
     ctx.ellipse(x, pt.sy + 2, 34 * s * shadowScaleX, 11.5 * s, 0, 0, Math.PI * 2);
@@ -1344,13 +1785,14 @@ export class StreetRenderer {
     const bob = walking ? Math.abs(stride) * 4.2 * s : 0;
     const strideTilt = walking ? stride * 0.032 : 0;
     const chargeShake = w.charge > 0.5 ? Math.sin(state.elapsed * 55) * w.charge * 1.8 * s : 0;
+    const wetShiver = w.wetTimer > 0 && w.fallTimer <= 0 ? Math.sin(state.elapsed * 44 + (isP1 ? 0 : 2)) * 1.35 * s : 0;
 
     if (w.invulnTimer > 0 && Math.floor(w.invulnTimer * 16) % 2 === 0 && w.fallTimer <= 0 && !isScrambling) {
       ctx.globalAlpha = 0.62;
     }
 
     ctx.save();
-    ctx.translate(x + chargeShake, y - bob);
+    ctx.translate(x + chargeShake + wetShiver, y - bob);
     ctx.rotate(tilt + strideTilt);
     ctx.scale(w.squashX * flipX, w.squashY);
 
@@ -1358,10 +1800,14 @@ export class StreetRenderer {
     let drawnH = targetH;
 
     if (sprite && sprite.width > 0 && sprite.height > 0) {
+      const renderSpr =
+        w.wetTimer > 0 || w.muddyTimer > 0
+          ? this.composeWetMudSprite(sprite, w, state.elapsed)
+          : sprite;
       const aspect = sprite.width / sprite.height;
       drawnH = targetH;
       drawnW = drawnH * aspect;
-      ctx.drawImage(sprite, -drawnW * 0.5, -drawnH, drawnW, drawnH);
+      ctx.drawImage(renderSpr, -drawnW * 0.5, -drawnH, drawnW, drawnH);
 
       // Brief impact flash overlay without heavy filter calls
       if (w.hitFlash > 0) {
@@ -1379,23 +1825,39 @@ export class StreetRenderer {
     }
 
     // 5. PHOTOREALISTIC ENVIRONMENTAL & INJURY OVERLAYS ON THE CHARACTER
-    // 5a. Muddy canal/paddy wet splatter stains + glistening dripping droplets!
-    if (w.muddyTimer > 0 && w.fallTimer <= 0) {
-      const mudAlpha = Math.min(0.68, w.muddyTimer / 3.0);
-      ctx.fillStyle = `rgba(68, 56, 36, ${mudAlpha})`;
-      ctx.beginPath();
-      ctx.ellipse(-drawnW * 0.1, -drawnH * 0.22, drawnW * 0.16, drawnH * 0.12, 0.2, 0, Math.PI * 2);
-      ctx.ellipse(drawnW * 0.11, -drawnH * 0.14, drawnW * 0.14, drawnH * 0.09, -0.3, 0, Math.PI * 2);
-      ctx.ellipse(drawnW * 0.03, -drawnH * 0.44, drawnW * 0.12, drawnH * 0.06, 0.15, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Animated water droplets dripping down off wet shorts & shoes
-      const dropPhase = (state.elapsed * 2.8) % 1;
-      ctx.fillStyle = `rgba(186, 230, 253, ${0.75 * (1 - dropPhase)})`;
-      for (let di = -1; di <= 1; di += 2) {
-        ctx.beginPath();
-        ctx.ellipse(di * drawnW * 0.16, -drawnH * (0.28 - dropPhase * 0.26), 2.2 * s, 4.2 * s, 0, 0, Math.PI * 2);
-        ctx.fill();
+    // 5a. Continuous live falling water droplets & sloughing mud clumps (pooled, zero-GC!)
+    if ((w.wetTimer > 0 || w.muddyTimer > 0) && w.fallTimer <= 0) {
+      this.dripEmitAcc += 0.016;
+      if (this.dripEmitAcc >= 0.085) {
+        this.dripEmitAcc = 0;
+        if (w.wetTimer > 0) {
+          const dropOffX = (Math.random() - 0.5) * drawnW * 0.52;
+          const dropOffY = -drawnH * (0.2 + Math.random() * 0.65);
+          this.spawnParticle(
+            x + dropOffX,
+            y - bob + dropOffY,
+            (Math.random() - 0.5) * 18,
+            30 + Math.random() * 45,
+            '#7DD3FC',
+            'drop',
+            Math.max(6, 9 * s),
+            0.48
+          );
+        }
+        if (w.muddyTimer > 0 && Math.random() < 0.72) {
+          const mudOffX = (Math.random() - 0.5) * drawnW * 0.54;
+          const mudOffY = -drawnH * (0.08 + Math.random() * 0.48);
+          this.spawnParticle(
+            x + mudOffX,
+            y - bob + mudOffY,
+            (Math.random() - 0.5) * 32 - w.vx * 14,
+            -18 + Math.random() * 36,
+            '#5C4024',
+            'mud',
+            Math.max(7, 11 * s),
+            0.52
+          );
+        }
       }
     }
 
@@ -1683,10 +2145,12 @@ export class StreetRenderer {
         ctx.arc(0, 0, p.size * (1.25 - (p.life / p.maxLife) * 0.45), 0, Math.PI * 2);
         ctx.fill();
       } else if (p.item === 'drop') {
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, p.size * 0.55, p.size * 0.9, 0, 0, Math.PI * 2);
-        ctx.fill();
+        const dw = Math.max(5, p.size * 0.85);
+        const dh = dw * 1.55;
+        ctx.drawImage(this.dripStamp, -dw * 0.5, -dh * 0.5, dw, dh);
+      } else if (p.item === 'mud') {
+        const ms = Math.max(6, p.size);
+        ctx.drawImage(this.mudStamp, -ms * 0.5, -ms * 0.5, ms, ms);
       } else if (p.item === 'boba') {
         ctx.fillStyle = '#C27834';
         ctx.fillRect(-6, -8, 12, 16);
