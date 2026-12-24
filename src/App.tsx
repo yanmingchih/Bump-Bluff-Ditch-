@@ -491,7 +491,7 @@ export default function App() {
         if (world3D) {
           world3D.syncMetrics(renderer.getCameraMetrics('paddy'));
           const sh = renderer.getLastShake();
-          world3D.render(simRef.current.distance, simRef.current.elapsed, simRef.current.obstacles, sh.x, sh.y);
+          world3D.render(simRef.current, sh.x, sh.y);
         }
         return;
       }
@@ -533,7 +533,7 @@ export default function App() {
       if (world3D) {
         world3D.syncMetrics(renderer.getCameraMetrics('paddy'));
         const sh = renderer.getLastShake();
-        world3D.render(simRef.current.distance, simRef.current.elapsed, simRef.current.obstacles, sh.x, sh.y);
+        world3D.render(simRef.current, sh.x, sh.y);
       }
     };
 
@@ -581,7 +581,7 @@ export default function App() {
         use3DPaddy
       );
       if (use3DPaddy) {
-        paddy3dRef.current?.render(simRef.current.distance, simRef.current.elapsed, simRef.current.obstacles, 0, 0);
+        paddy3dRef.current?.render(simRef.current, 0, 0);
       }
     }
   }, [phase]);

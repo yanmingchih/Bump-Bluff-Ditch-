@@ -1,3 +1,4 @@
+import { SCHOOLBOY_HEIGHT_3D } from './lowSunMath';
 import {
   OBSTACLE_SPECS,
   SCENES,
@@ -946,9 +947,23 @@ export class StreetRenderer {
       if (d.kind === 'ob' && d.ob) {
         this.drawObstacle(d.ob, state.elapsed, scene);
       } else if (d.kind === 'p1') {
-        this.drawWalker(state.p1, state.p2, state, localSlot === 'p1', Boolean(gesture?.active && localSlot === 'p1'));
+        this.drawWalker(
+          state.p1,
+          state.p2,
+          state,
+          localSlot === 'p1',
+          Boolean(gesture?.active && localSlot === 'p1'),
+          transparentBackdrop
+        );
       } else {
-        this.drawWalker(state.p2, state.p1, state, localSlot === 'p2', Boolean(gesture?.active && localSlot === 'p2'));
+        this.drawWalker(
+          state.p2,
+          state.p1,
+          state,
+          localSlot === 'p2',
+          Boolean(gesture?.active && localSlot === 'p2'),
+          transparentBackdrop
+        );
       }
     }
 
@@ -956,7 +971,7 @@ export class StreetRenderer {
     this.updateAndDrawVfxBursts(dt);
 
     // 5. Staggered non-overlapping comic speech bubbles
-    this.drawSpeechBubbles(state.p1, state.p2);
+    this.drawSpeechBubbles(state.p1, state.p2, transparentBackdrop);
 
     // 6. Elementary-school decoy visual
     if (state.decoy && state.decoy.timer > 0) {
@@ -1637,7 +1652,8 @@ export class StreetRenderer {
     other: WalkerState,
     state: SimState,
     isLocal: boolean,
-    isGrabbed: boolean
+    isGrabbed: boolean,
+    use3DWalker = false
   ): void {
     const ctx = this.ctx;
     const z = PLAYER_BASE_Z + w.zOffset;
@@ -1723,14 +1739,16 @@ export class StreetRenderer {
       ctx.ellipse(x + 14 * s, pt.sy + 5, 19 * s, 6.5 * s, -0.2, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = `rgba(15, 23, 42, ${photo.shadowAlpha * 0.52})`;
-    ctx.beginPath();
-    ctx.ellipse(x, pt.sy + 2, 34 * s * shadowScaleX, 11.5 * s, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = `rgba(15, 23, 42, ${photo.shadowAlpha})`;
-    ctx.beginPath();
-    ctx.ellipse(x, pt.sy, 24 * s * shadowScaleX, 7.5 * s, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (!use3DWalker) {
+      ctx.fillStyle = `rgba(15, 23, 42, ${photo.shadowAlpha * 0.52})`;
+      ctx.beginPath();
+      ctx.ellipse(x, pt.sy + 2, 34 * s * shadowScaleX, 11.5 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(15, 23, 42, ${photo.shadowAlpha})`;
+      ctx.beginPath();
+      ctx.ellipse(x, pt.sy, 24 * s * shadowScaleX, 7.5 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // 2. Subtle local-player underfoot grab halo (pulses brighter when grabbed or when player taps empty road)
     if (isLocal && w.fallTimer <= 0 && !isScrambling) {
@@ -1797,31 +1815,33 @@ export class StreetRenderer {
     ctx.scale(w.squashX * flipX, w.squashY);
 
     let drawnW = 76 * s;
-    let drawnH = targetH;
+    let drawnH = use3DWalker ? SCHOOLBOY_HEIGHT_3D * this.metrics.roadHalfPx * pt.scale : targetH;
 
-    if (sprite && sprite.width > 0 && sprite.height > 0) {
-      const renderSpr =
-        w.wetTimer > 0 || w.muddyTimer > 0
-          ? this.composeWetMudSprite(sprite, w, state.elapsed)
-          : sprite;
-      const aspect = sprite.width / sprite.height;
-      drawnH = targetH;
-      drawnW = drawnH * aspect;
-      ctx.drawImage(renderSpr, -drawnW * 0.5, -drawnH, drawnW, drawnH);
+    if (!use3DWalker) {
+      if (sprite && sprite.width > 0 && sprite.height > 0) {
+        const renderSpr =
+          w.wetTimer > 0 || w.muddyTimer > 0
+            ? this.composeWetMudSprite(sprite, w, state.elapsed)
+            : sprite;
+        const aspect = sprite.width / sprite.height;
+        drawnH = targetH;
+        drawnW = drawnH * aspect;
+        ctx.drawImage(renderSpr, -drawnW * 0.5, -drawnH, drawnW, drawnH);
 
-      // Brief impact flash overlay without heavy filter calls
-      if (w.hitFlash > 0) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+        // Brief impact flash overlay without heavy filter calls
+        if (w.hitFlash > 0) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+          ctx.beginPath();
+          ctx.ellipse(0, -drawnH * 0.52, drawnW * 0.34, drawnH * 0.44, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // Minimal instant fallback silhouette for first ~40ms while JPEG pre-bakes
+        ctx.fillStyle = isP1 ? '#EA580C' : '#0284C7';
         ctx.beginPath();
-        ctx.ellipse(0, -drawnH * 0.52, drawnW * 0.34, drawnH * 0.44, 0, 0, Math.PI * 2);
+        ctx.roundRect(-20 * s, -120 * s, 40 * s, 118 * s, 12 * s);
         ctx.fill();
       }
-    } else {
-      // Minimal instant fallback silhouette for first ~40ms while JPEG pre-bakes
-      ctx.fillStyle = isP1 ? '#EA580C' : '#0284C7';
-      ctx.beginPath();
-      ctx.roundRect(-20 * s, -120 * s, 40 * s, 118 * s, 12 * s);
-      ctx.fill();
     }
 
     // 5. PHOTOREALISTIC ENVIRONMENTAL & INJURY OVERLAYS ON THE CHARACTER
@@ -1862,7 +1882,7 @@ export class StreetRenderer {
     }
 
     // 5b. Real photographed twigs & tropical green leaves tangled in hair & shoulder after bush crash!
-    if (w.leafOnHead && w.fallTimer <= 0) {
+    if (!use3DWalker && w.leafOnHead && w.fallTimer <= 0) {
       const twigSpr = this.sprites.twigBurst;
       if (twigSpr && twigSpr.width > 0) {
         const twSize = 48 * s;
@@ -1871,7 +1891,7 @@ export class StreetRenderer {
     }
 
     // 5c. Realistic crash injury marks: bruised scrape blush + authentic woven beige OK繃 adhesive bandage!
-    if (w.injuryMarks > 0 && w.fallTimer <= 0) {
+    if (!use3DWalker && w.injuryMarks > 0 && w.fallTimer <= 0) {
       // Subtle crimson scuff bruise on calf/arm
       ctx.fillStyle = 'rgba(185, 28, 28, 0.34)';
       ctx.beginPath();
@@ -1977,7 +1997,10 @@ export class StreetRenderer {
     ctx.globalAlpha = 1;
   }
 
-  private measureBubble(w: WalkerState): { bx: number; by: number; bw: number; bh: number; tailX: number } {
+  private measureBubble(
+    w: WalkerState,
+    use3DWalker = false
+  ): { bx: number; by: number; bw: number; bh: number; tailX: number } {
     const ctx = this.ctx;
     const pt = this.project(w.x, PLAYER_BASE_Z + w.zOffset);
     ctx.font = '700 12.5px "Noto Sans TC", sans-serif';
@@ -1985,18 +2008,21 @@ export class StreetRenderer {
     const bw = Math.round(tw + 18);
     const bh = 27;
     const bx = Math.max(8, Math.min(this.width - bw - 8, Math.round(pt.sx - bw * 0.5)));
-    const by = Math.max(58, Math.round(pt.sy - 210 * pt.scale * this.metrics.charScale - bh));
+    const headPx = use3DWalker
+      ? (SCHOOLBOY_HEIGHT_3D * this.metrics.roadHalfPx + 22) * pt.scale
+      : 210 * pt.scale * this.metrics.charScale;
+    const by = Math.max(58, Math.round(pt.sy - headPx - bh));
     const tailX = Math.max(bx + 12, Math.min(bx + bw - 12, Math.round(pt.sx)));
     return { bx, by, bw, bh, tailX };
   }
 
-  private drawSpeechBubbles(p1: WalkerState, p2: WalkerState): void {
+  private drawSpeechBubbles(p1: WalkerState, p2: WalkerState, use3DWalker = false): void {
     const has1 = p1.speechTimer > 0 && Boolean(p1.speechText);
     const has2 = p2.speechTimer > 0 && Boolean(p2.speechText);
     if (!has1 && !has2) return;
 
-    const b1 = has1 ? this.measureBubble(p1) : null;
-    const b2 = has2 ? this.measureBubble(p2) : null;
+    const b1 = has1 ? this.measureBubble(p1, use3DWalker) : null;
+    const b2 = has2 ? this.measureBubble(p2, use3DWalker) : null;
 
     if (b1 && b2) {
       const horizOverlap = b1.bx < b2.bx + b2.bw + 6 && b2.bx < b1.bx + b1.bw + 6;
