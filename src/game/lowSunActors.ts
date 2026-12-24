@@ -1,8 +1,13 @@
+import { mudPose, MUD_IMPACT, MUD_RELEASE } from './mudFall';
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   SCHOOLBOY_HEIGHT_3D,
   computeCastShadowOffset,
   computeWalkerPose3D,
+  solveWalkingLeg,
+  makeSeededRand,
   type Vec3Tuple,
 } from './lowSunMath';
 import { applyLowSunRimLight } from './lowSunShaders';
@@ -10,14 +15,22 @@ import type { PbrMaterialMaps } from './pbrTextureTools';
 import type { ObstacleKind } from './scenes';
 import type { SimState, WalkerState } from './sim';
 
+interface LegRig {
+  hip: THREE.Group;
+  knee: THREE.Group;
+  ankle: THREE.Group;
+}
+
 export interface SchoolboyRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
-  leftLegPivot: THREE.Group;
-  rightLegPivot: THREE.Group;
+  leftLeg: LegRig;
+  rightLeg: LegRig;
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
   headGroup: THREE.Group;
+  packGroup: THREE.Group;
+  frog: THREE.Mesh;
   groundShadow: THREE.Mesh;
   mudTintMats: Array<{ mat: THREE.MeshStandardMaterial; baseColor: THREE.Color; baseRoughness: number }>;
   wetTintMats: Array<{ mat: THREE.MeshStandardMaterial; baseColor: THREE.Color; baseRoughness: number }>;
@@ -127,14 +140,14 @@ export function createSchoolboyRig(
     if (flags.mud) {
       mudTintMats.push({ mat, baseColor: new THREE.Color(colorHex), baseRoughness: roughness });
     }
-    if (flags.wet) {
+    if (flags.wet || flags.mud) {
       wetTintMats.push({ mat, baseColor: new THREE.Color(colorHex), baseRoughness: roughness });
     }
     return mat;
   };
 
   const skinMat = makeMat(0xe8b996, 0.62, 0.5, { mud: true, wet: true });
-  const hairMat = makeMat(0x18161a, 0.58, 0.72, { wet: true });
+  const hairMat = makeMat(0x211b19, 0.82, 0.32, { wet: true });
   const shirtMat = makeMat(isP1 ? 0xf2ede4 : 0xe9eef4, 0.84, 0.58, { mud: true, wet: true, cloth: true });
   const shortsMat = makeMat(isP1 ? 0x1d2b44 : 0x223042, 0.86, 0.42, { mud: true, wet: true, cloth: true });
   const sockMat = makeMat(0xebe9e3, 0.84, 0.4, { mud: true, cloth: true });
@@ -151,50 +164,60 @@ export function createSchoolboyRig(
   const shadow = createDirectionalShadowPlane(sunDir, 0.34, SCHOOLBOY_HEIGHT_3D, 0.64);
   disposables.push(shadow.geo, shadow.mat);
   root.add(shadow.mesh);
+  const contactGeo = trackGeo(new THREE.PlaneGeometry(0.39, 0.26));
+  contactGeo.rotateX(-Math.PI / 2);
+  const contact = new THREE.Mesh(contactGeo, shadow.mat);
+  contact.position.y = 0.009;
+  shadow.mesh.add(contact);
 
   // Body pivot around hips (y = 0.31)
   const bodyPivot = new THREE.Group();
   bodyPivot.position.y = 0.31;
   root.add(bodyPivot);
 
-  // Helper to build one articulated leg (hip -> shorts hem -> calf -> white sock -> sneaker)
-  const buildLeg = (side: -1 | 1): THREE.Group => {
-    const hip = new THREE.Group();
-    hip.position.set(side * 0.056, 0, 0);
+  function sculpt(rings: number[][], depth = 1, folds = 0) {
+    const geo = trackGeo(new THREE.LatheGeometry(rings.map(([y,r]) => new THREE.Vector2(r,y)), 16));
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const a = Math.atan2(pos.getZ(i), pos.getX(i));
+      const wrinkle = 1 + folds * Math.sin(7*a + 18*y) * Math.cos(y*41);
+      pos.setXYZ(i, pos.getX(i)*wrinkle, y, pos.getZ(i)*depth*wrinkle);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
 
-    // Shorts thigh cylinder
-    const shortLeg = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.047, 0.044, 0.115, 10)), shortsMat);
-    shortLeg.position.y = -0.052;
-    shortLeg.castShadow = true;
-    hip.add(shortLeg);
-
-    // Exposed calf
-    const calf = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.035, 0.029, 0.12, 10)), skinMat);
-    calf.position.y = -0.155;
-    calf.castShadow = true;
-    hip.add(calf);
-
-    // White tube sock
-    const sock = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.031, 0.029, 0.068, 10)), sockMat);
-    sock.position.y = -0.236;
-    hip.add(sock);
-
-    // Sneaker upper + white sole (pointing toward -Z!)
-    const shoe = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.062, 0.044, 0.115)), shoeMat);
-    shoe.position.set(0, -0.282, -0.02);
-    shoe.castShadow = true;
-    hip.add(shoe);
-
-    const sole = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.066, 0.015, 0.122)), soleMat);
-    sole.position.set(0, -0.304, -0.02);
-    hip.add(sole);
-
-    return hip;
+  const thighGeo = sculpt([[-0.119,0],[-0.119,0.048],[-0.115,0.052],[-0.108,0.05],[-0.04,0.052],[0.026,0.045]],1.12,0.05);
+  const calfGeo = sculpt([[-0.13,0.018],[-0.077,0.024],[-0.045,0.03],[-0.012,0.029],[0.015,0.031],[0.04,0.026]],1.12);
+  const sockGeo = sculpt([[-0.14,0.021],[-0.093,0.024],[-0.08,0.029],[-0.073,0.029],[-0.073,0.023]]);
+  const shoeGeo = trackGeo(new RoundedBoxGeometry(0.063,0.047,0.115,2,0.021));
+  const soleGeo = trackGeo(new RoundedBoxGeometry(0.067,0.016,0.122,1,0.008));
+  const shoePos = shoeGeo.attributes.position;
+  for (let i=0; i<shoePos.count; i++) {
+    const toe = Math.max(0, -shoePos.getZ(i) / 0.058);
+    shoePos.setY(i, shoePos.getY(i) - toe * (shoePos.getY(i)+0.016)*0.51);
+  }
+  shoeGeo.computeVertexNormals();
+  const buildLeg = (side: number): LegRig => {
+    const hip = new THREE.Group(), knee = new THREE.Group(), ankle = new THREE.Group();
+    hip.position.x = side * 0.052;
+    knee.position.y = ankle.position.y = -0.135;
+    const shorts = new THREE.Mesh(thighGeo, shortsMat);
+    const calf = new THREE.Mesh(calfGeo, skinMat);
+    const shoe = new THREE.Mesh(shoeGeo, shoeMat);
+    const sole = new THREE.Mesh(soleGeo, soleMat);
+    shorts.castShadow = calf.castShadow = shoe.castShadow = true;
+    shoe.position.set(0,-0.004,-0.02);
+    sole.position.set(0,-0.033,-0.02);
+    ankle.add(shoe, sole);
+    knee.add(calf, new THREE.Mesh(sockGeo,sockMat), ankle);
+    hip.add(shorts,knee);
+    bodyPivot.add(hip);
+    return {hip,knee,ankle};
   };
-
-  const leftLegPivot = buildLeg(-1);
-  const rightLegPivot = buildLeg(1);
-  bodyPivot.add(leftLegPivot, rightLegPivot);
+  const leftLeg = buildLeg(-1);
+  const rightLeg = buildLeg(1);
 
   // Rounded pelvis / shorts waistband
   const pelvis = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.068, 0.068, 6, 12)), shortsMat);
@@ -205,9 +228,10 @@ export function createSchoolboyRig(
   bodyPivot.add(pelvis);
 
   // Sculpted organic torso (crisp Taiwanese short-sleeve elementary uniform shirt)
-  const torso = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.088, 0.125, 8, 14)), shirtMat);
-  torso.scale.set(1.16, 1.0, 0.72);
-  torso.position.y = 0.168;
+  const torso = new THREE.Mesh(sculpt([
+    [0.032,0.088],[0.046,0.102],[0.051,0.099],[0.064,0.104],[0.081,0.096],
+    [0.093,0.098],[0.12,0.091],[0.18,0.096],[0.244,0.112],[0.261,0.11],[0.288,0.046]
+  ],0.65,0.045), shirtMat);
   torso.castShadow = true;
   bodyPivot.add(torso);
 
@@ -221,36 +245,30 @@ export function createSchoolboyRig(
   packGroup.position.set(0, 0.168, 0.084);
   bodyPivot.add(packGroup);
 
-  const packBody = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.072, 0.105, 8, 12)), packMainMat);
-  packBody.scale.set(1.22, 1.0, 0.66);
+  const packBody = new THREE.Mesh(trackGeo(new RoundedBoxGeometry(0.171,0.219,0.098,3,0.044)),packMainMat);
   packBody.castShadow = true;
   packGroup.add(packBody);
-
-  const packPocket = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.048, 0.056, 6, 10)), packAccentMat);
-  packPocket.rotation.z = Math.PI / 2;
-  packPocket.scale.set(0.95, 1.0, 0.56);
-  packPocket.position.set(0, -0.036, 0.042);
+  const packPocket = new THREE.Mesh(trackGeo(new RoundedBoxGeometry(0.146,0.092,0.05,2,0.024)), packAccentMat);
+  packPocket.position.set(0,-0.044,0.047);
   packGroup.add(packPocket);
 
-  // Backpack reflective horizontal safety strip (catches warm low-sun glow!)
-  const packStrip = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.125, 0.013, 0.008)),
-    makeMat(0xfef08a, 0.25, 0.8)
-  );
-  packStrip.position.set(0, -0.028, 0.068);
-  packGroup.add(packStrip);
-
-  // Top carry handle
-  const handle = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.022, 0.0065, 6, 10, Math.PI)), strapMat);
-  handle.position.set(0, 0.122, -0.005);
-  packGroup.add(handle);
-
-  // Shoulder straps wrapping over uniform shoulders
-  for (const sx of [-0.066, 0.066]) {
-    const strap = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.024, 0.155, 0.125)), strapMat);
-    strap.position.set(sx, 0.018, -0.082);
-    packGroup.add(strap);
+  // Bake small rigid details of the same finish into one mesh per material.
+  const trim: THREE.BufferGeometry[] = [];
+  const reflectors: THREE.BufferGeometry[] = [];
+  const handle = new THREE.TorusGeometry(0.022,0.005,5,12,Math.PI);
+  trim.push(handle.toNonIndexed().translate(0,0.104,0));
+  handle.dispose();
+  for (const sign of [-1,1]) {
+    trim.push(new RoundedBoxGeometry(0.025,0.136,0.14,1,0.012).translate(sign*0.077,0.037,-0.068));
+    trim.push(new RoundedBoxGeometry(0.028,0.075,0.062,1,0.011).translate(sign*0.083,-0.049,0.003));
   }
+  trim.push(new RoundedBoxGeometry(0.128,0.006,0.006,1,0.002).translate(0,-0.022,0.071));
+  reflectors.push(new RoundedBoxGeometry(0.092,0.01,0.004,1,0.002).translate(0,-0.059,0.072));
+  reflectors.push(new RoundedBoxGeometry(0.009,0.023,0.005,1,0.002).translate(0.044,-0.032,0.075));
+  reflectors.push(new RoundedBoxGeometry(0.038,0.024,0.004,1,0.002).translate(0,0.048,0.05));
+  packGroup.add(new THREE.Mesh(trackGeo(mergeGeometries(trim)),strapMat));
+  packGroup.add(new THREE.Mesh(trackGeo(mergeGeometries(reflectors)),makeMat(0xffe7b4,0.42,0.25)));
+  for (const part of [...trim,...reflectors]) part.dispose();
 
   // Articulated Arms
   const buildArm = (side: -1 | 1): THREE.Group => {
@@ -258,21 +276,23 @@ export function createSchoolboyRig(
     shoulder.position.set(side * 0.125, 0.248, 0);
 
     // Short uniform sleeve
-    const sleeve = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.038, 0.035, 0.09, 10)), shirtMat);
+    const sleeve = new THREE.Mesh(sculpt([[-0.057,0.026],[-0.056,0.046],[-0.05,0.047],[-0.045,0.044],[0.01,0.042],[0.044,0.033],[0.055,0.017],[0.056,0]],1.04,0.055), shirtMat);
     sleeve.position.y = -0.038;
     sleeve.rotation.z = side * 0.14;
     sleeve.castShadow = true;
     shoulder.add(sleeve);
 
     // Forearm
-    const forearm = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.028, 0.023, 0.135, 10)), skinMat);
-    forearm.position.set(side * 0.012, -0.132, -0.01);
+    const forearm = new THREE.Mesh(sculpt([[-0.075,0.016],[-0.054,0.018],[-0.012,0.024],[0.018,0.026],[0.04,0.024],[0.07,0.027]]), skinMat);
+    forearm.position.set(side * 0.012, -0.132, -0.023);
+    forearm.rotation.x = 0.26;
     forearm.castShadow = true;
     shoulder.add(forearm);
 
     // Hand
     const hand = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.026, 8, 8)), skinMat);
-    hand.position.set(side * 0.014, -0.205, -0.014);
+    hand.scale.set(0.68,1.18,0.88);
+    hand.position.set(side * 0.014, -0.201, -0.041);
     shoulder.add(hand);
 
     return shoulder;
@@ -304,33 +324,83 @@ export function createSchoolboyRig(
     headGroup.add(ear);
   }
 
-  // Sculpted dark Taiwanese schoolboy hair cap covering crown & back of head
-  const hairCap = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.083, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.64)), hairMat);
-  hairCap.scale.set(0.98, 1.04, 1.02);
-  hairCap.position.set(0, 0.005, 0.006);
-  hairCap.castShadow = true;
-  headGroup.add(hairCap);
-
-  const hairBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.118, 0.056, 0.05)), hairMat);
-  hairBack.position.set(0, -0.025, 0.054);
-  headGroup.add(hairBack);
+  // A low hairline at the nape, swept crown and irregular locks. Bake the
+  // highlights into vertex colors, keeping all the hair in one opaque draw.
+  const random = makeSeededRand(isP1 ? 310 : 415);
+  const cap = new THREE.SphereGeometry(0.084, 24, 13, 0, Math.PI*2, 0, Math.PI*0.71);
+  const locks = [cap.toNonIndexed().scale(0.98,1.03,1.035).translate(0,0.005,0.002)];
+  cap.dispose();
+  for (let i = 0; i < 64; i++) {
+    const az = i * 2.4;
+    const polar = 0.18 + 1.86 * Math.sqrt(random());
+    const r = 0.08 * Math.sin(polar);
+    const tuft = new THREE.SphereGeometry(1, 6, 4);
+    const lock = tuft.toNonIndexed();
+    tuft.dispose();
+    lock.scale(0.011 + 0.008*random(),0.025 + 0.014*random(),0.012)
+      .rotateZ((isP1 ? 0.4 : -0.48) + random()*0.22)
+      .rotateX(polar - Math.PI/2)
+      .rotateY(az)
+      .translate(r*Math.sin(az), 0.006 + 0.085*Math.cos(polar), r*Math.cos(az));
+    locks.push(lock);
+  }
+  const hair = trackGeo(mergeGeometries(locks));
+  const shades = new Float32Array(hair.attributes.position.count * 3);
+  let cursor = 0;
+  for (const lock of locks) {
+    const count = lock.attributes.position.count*3;
+    shades.fill(0.54 + random()*0.88, cursor, cursor + count);
+    cursor += count;
+    lock.dispose();
+  }
+  hair.setAttribute('color', new THREE.BufferAttribute(shades, 3));
+  hairMat.vertexColors = true;
+  const haircut = new THREE.Mesh(hair,hairMat);
+  haircut.castShadow = true;
+  headGroup.add(haircut);
 
   // Signature orange sports headband for P1 so local player pops instantly against sunset!
   if (isP1) {
-    const band = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.077, 0.011, 8, 18)), headbandMat);
+    const band = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.085, 0.009, 8, 18)), headbandMat);
     band.rotation.x = Math.PI / 2 + 0.14;
     band.position.set(0, 0.024, 0.004);
     headGroup.add(band);
   }
 
+  // A tiny stowaway emerges with the victim. One vertex-colored mesh.
+  const pieces: THREE.BufferGeometry[] = [];
+  const frogPart = (c: number,x: number,y: number,z: number,w: number,h: number,d: number) => {
+    const piece = new THREE.SphereGeometry(1,10,6).scale(w,h,d).translate(x,y,z);
+    const rgb = new THREE.Color(c);
+    const colors = new THREE.BufferAttribute(new Float32Array(piece.attributes.position.count*3),3);
+    for (let i=0; i<colors.count; i++) colors.setXYZ(i,rgb.r,rgb.g,rgb.b);
+    piece.setAttribute('color',colors);
+    pieces.push(piece);
+  };
+  frogPart(0x74c830,0,0.033,0,0.079,0.048,0.055);
+  frogPart(0xffeea5,0,0.02,0.027,0.056,0.024,0.034);
+  for (const dir of [-1,1]) {
+    frogPart(0x469c22,dir*0.067,0.014,0,0.032,0.025,0.038);
+    frogPart(0xfaffdb,dir*0.038,0.073,0.022,0.029,0.03,0.027);
+    frogPart(0x172311,dir*0.038,0.073,0.045,0.014,0.019,0.009);
+  }
+  const frogMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  disposables.push(frogMat);
+  const frog = new THREE.Mesh(trackGeo(mergeGeometries(pieces)),frogMat);
+  for (const part of pieces) part.dispose();
+  frog.visible = false;
+  headGroup.add(frog);
+
   return {
     root,
     bodyPivot,
-    leftLegPivot,
-    rightLegPivot,
+    leftLeg,
+    rightLeg,
     leftArmPivot,
     rightArmPivot,
     headGroup,
+    packGroup,
+    frog,
     groundShadow: shadow.mesh,
     mudTintMats,
     wetTintMats,
@@ -346,6 +416,7 @@ export function updateSchoolboyRig(
   state: SimState,
   playerBaseZ: number
 ): void {
+  const mud = w.fallType === 'paddy' && w.fallTimer > 0 ? mudPose(w.fallTimer, w.fallSide) : null;
   const isP1 = w.id === 'p1';
   const wz = playerBaseZ + w.zOffset;
   const pose = computeWalkerPose3D({
@@ -372,16 +443,50 @@ export function updateSchoolboyRig(
   rig.root.position.set(w.x + chargeShake + wetShiver, 0, -wz);
 
   // Invulnerability flicker
-  const blink = w.invulnTimer > 0 && Math.floor(w.invulnTimer * 16) % 2 === 0 && w.fallTimer <= 0 && w.scrambleTimer <= 0;
+  const showFrog = state.sceneId === 'paddy' && w.muddyTimer > 5.4 && (!mud || mud.t > MUD_RELEASE);
+  const blink = !showFrog && w.invulnTimer > 0 && Math.floor(w.invulnTimer * 16) % 2 === 0 && w.fallTimer <= 0 && w.scrambleTimer <= 0;
   rig.bodyPivot.visible = !blink;
 
   // Apply articulated pose + squash/stretch
   rig.bodyPivot.position.y = 0.31 + pose.bodyY;
-  rig.bodyPivot.rotation.set(pose.pitchX, pose.yawY, pose.rollZ);
+  const pitch = pose.pitchX - 0.44 * pose.crouchFactor;
+  rig.bodyPivot.rotation.set(pitch, pose.yawY, pose.rollZ);
   rig.bodyPivot.scale.set(w.squashX, w.squashY, 1);
 
-  rig.leftLegPivot.rotation.x = pose.leftLegRotX;
-  rig.rightLegPivot.rotation.x = pose.rightLegRotX;
+  // Keep straps close to the shoulders while the bag bobs with each step.
+  const stride = pose.leftLegRotX - pose.rightLegRotX;
+  rig.packGroup.position.y = 0.168 + Math.abs(stride) * 0.009;
+  rig.packGroup.rotation.z = stride * 0.052;
+  const walking = w.fallTimer <= 0 && w.scrambleTimer <= 0 && w.laughTimer <= 0 && state.slapstickTimer <= 0;
+  const phase = state.distance * 0.45 + (isP1 ? 0 : Math.PI);
+  for (const leg of [rig.leftLeg, rig.rightLeg]) {
+    const left = leg === rig.leftLeg;
+    if (walking) {
+      const hipY = rig.bodyPivot.position.y + Math.sin(pose.rollZ) * leg.hip.position.x;
+      const angles = solveWalkingLeg(phase + (left ? 0 : Math.PI), hipY, pose.crouchFactor);
+      leg.hip.rotation.x = angles.hip - pitch;
+      leg.knee.rotation.x = angles.knee;
+      leg.ankle.rotation.x = angles.ankle;
+    } else {
+      leg.hip.rotation.x = left ? pose.leftLegRotX : pose.rightLegRotX;
+      leg.knee.rotation.x = leg.ankle.rotation.x = 0;
+    }
+  }
+  const split = mud ? mud.stuck*0.58 + mud.jump*0.7 : 0;
+  rig.leftLeg.hip.rotation.z = -split;
+  rig.rightLeg.hip.rotation.z = split;
+  rig.leftArmPivot.rotation.z = mud ? -pose.rightArmRotZ : 0;
+  if (mud) {
+    rig.bodyPivot.scale.set(1 + mud.land*0.27,1 - mud.land*0.24,1);
+    rig.leftLeg.knee.rotation.x = -0.55 * (mud.stuck + mud.kick);
+    rig.rightLeg.knee.rotation.x = -0.55 * (mud.stuck - mud.kick);
+  }
+  rig.frog.visible = showFrog;
+  if (rig.frog.visible) {
+    const hop = Math.max(0, 5.8 - w.muddyTimer) / 0.4;
+    rig.frog.position.set(-hop*0.65,0.092 + 0.018*Math.abs(Math.sin(state.elapsed*12)) + hop*(1-hop)*1.18,0);
+    rig.frog.scale.setScalar(Math.min(1,(w.muddyTimer - 5.4)*6));
+  }
   rig.leftArmPivot.rotation.x = pose.leftArmRotX;
   rig.rightArmPivot.rotation.x = pose.rightArmRotX;
   rig.rightArmPivot.rotation.z = pose.rightArmRotZ;
@@ -395,10 +500,11 @@ export function updateSchoolboyRig(
   rig.groundShadow.scale.setScalar(w.scrambleTimer > 0 || w.fallTimer > 0 ? 1.25 : 1.0);
 
   // Live wet / muddy / hitFlash material response
-  const mudAmt = w.muddyTimer > 0 ? Math.min(0.62, (w.muddyTimer / 3.0) * 0.62) : 0;
-  const wetAmt = w.wetTimer > 0 ? Math.min(0.45, (w.wetTimer / 3.0) * 0.45) : 0;
+  const mudAmt = mud && mud.t < MUD_IMPACT ? 0 : Math.min(0.62, w.muddyTimer * 0.21);
+  const wetAmt = mud && mud.t < MUD_IMPACT ? 0 : w.wetTimer > 0 ? Math.min(0.45, (w.wetTimer / 3.0) * 0.45) : 0;
   const flashAmt = w.hitFlash > 0 ? Math.min(0.55, w.hitFlash * 2.4) : 0;
 
+  // Restore the original material before each tint, including socks and shoes.
   for (const entry of rig.wetTintMats) {
     entry.mat.color.copy(entry.baseColor);
     if (wetAmt > 0) entry.mat.color.lerp(_wetDark, wetAmt);
@@ -423,13 +529,11 @@ export interface ObstacleMeshBundle {
 /**
  * Builds 100% full-3D composite Taiwanese countryside obstacles (ZERO flat cutout cards!):
  * - `cart`: Iconic Taiwanese sky-blue flatbed farm truck (`小發財車`) with glowing red taillights & cargo crates
- * - `pole`: Road-edge Taipower concrete utility pole with yellow-black warning band, crossarm & insulators
  * - `cone`: Safety-orange traffic cone with dual reflective silver bands
  */
 export function createObstacleMesh3D(
-  kind: ObstacleKind,
-  sunDir: Vec3Tuple,
-  sharedConcreteMat?: THREE.MeshStandardMaterial
+  kind: Exclude<ObstacleKind, 'pole'>,
+  sunDir: Vec3Tuple
 ): ObstacleMeshBundle {
   const group = new THREE.Group();
   const disposables: Array<THREE.BufferGeometry | THREE.Material> = [];
@@ -571,49 +675,6 @@ export function createObstacleMesh3D(
         group.add(hMesh);
       }
     }
-  } else if (kind === 'pole') {
-    // Road-edge Taipower concrete utility pole (uses shared photorealistic weathered concrete PBR!)
-    const concreteMat = sharedConcreteMat ?? makeMat(0x7c7972, 0.88, 0.02, 0.58);
-    const warnYellow = makeMat(0xeab308, 0.42, 0.08, 0.55);
-    const warnBlack = makeMat(0x1a1c20, 0.62, 0.08, 0.35);
-    const steelMat = makeMat(0x6c7580, 0.45, 0.65, 0.55);
-    const ceramicMat = makeMat(0xeae6de, 0.25, 0.1, 0.6);
-
-    const sh = createDirectionalShadowPlane(sunDir, 0.26, 2.2, 0.56);
-    disposables.push(sh.geo, sh.mat);
-    group.add(sh.mesh);
-
-    // Tapered concrete shaft (tall dramatic silhouette against golden sunset!)
-    const shaft = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.068, 0.105, 3.6, 12)), concreteMat);
-    shaft.position.y = 1.8;
-    shaft.castShadow = true;
-    group.add(shaft);
-
-    // Iconic Taiwanese yellow-and-black hazard wrap near road level
-    for (let i = 0; i < 4; i++) {
-      const band = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(0.106 - i * 0.002, 0.108 - i * 0.002, 0.12, 12)),
-        i % 2 === 0 ? warnYellow : warnBlack
-      );
-      band.position.y = 0.22 + i * 0.12;
-      group.add(band);
-    }
-
-    // Galvanized steel crossarm + white porcelain insulators near top
-    const crossarm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.95, 0.065, 0.065)), steelMat);
-    crossarm.position.set(0, 3.28, 0);
-    group.add(crossarm);
-
-    for (const ix of [-0.38, -0.18, 0.18, 0.38]) {
-      const ins = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.026, 0.034, 0.095, 8)), ceramicMat);
-      ins.position.set(ix, 3.36, 0);
-      group.add(ins);
-    }
-
-    // Pole-mounted cylindrical Taipower transformer drum
-    const drum = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.15, 0.15, 0.42, 12)), steelMat);
-    drum.position.set(0.17, 2.68, 0.02);
-    group.add(drum);
   } else {
     // Reflective orange traffic safety cone (`三角錐`)
     const baseMat = makeMat(0x1a1c22, 0.82, 0.06, 0.3);

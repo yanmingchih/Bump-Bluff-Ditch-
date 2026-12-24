@@ -347,3 +347,60 @@ test('strengthened balanced AI counter-shoves at grudge >= 80 and steers clear o
 
 
 
+
+test('paddy hazards stay attached to the wired row through multiple loops', () => {
+  const sim = createSimState('ONLINE_2P', 'paddy');
+  const rng = makeDeterministicRng(419);
+  for (let frame = 0; frame < 1200; frame++) {
+    stepSim(sim, 0.05, emptyInput(), emptyInput(), rng);
+    const poles = sim.obstacles.filter(ob => ob.kind === 'pole');
+    assert.equal(poles.length, 5);
+    for (const pole of poles) {
+      assert.equal(pole.x, 0.82 + 0.09);
+      const slot = pole.z + sim.distance + 6;
+      assert.ok(Math.abs(slot - Math.round(slot / 28) * 28) < 1e-6);
+    }
+    for (const ob of sim.obstacles) {
+      if (ob.side === 1 && ob.kind !== 'pole') {
+        assert.ok(poles.every(pole => Math.abs(pole.z - ob.z) >= 2.99));
+      }
+    }
+  }
+  assert.ok(sim.distance > 700);
+});
+
+test('right shoulder gives one pole hit alongside a post, mud in the gap', () => {
+  for (const beside of [true,false]) {
+    const sim = createSimState('ONLINE_2P', 'paddy');
+    sim.distance = beside ? 22 - PLAYER_BASE_Z : 0;
+    const hp = sim.p2.hp;
+    sim.p2.x = 0.84;
+    stepSim(sim, 1/60, emptyInput(), emptyInput());
+    assert.equal(sim.p2.hp, hp - 1);
+    assert.equal(sim.events.some(e => e.type === 'hit_obstacle' && e.kind === 'pole'), beside);
+    assert.equal(sim.events.some(e => e.type === 'fell_trap'), !beside);
+  }
+});
+
+test('the last mud dive splashes once, then completes before results', () => {
+  for (const dt of [1/60, 1/30, 1/20]) {
+    const sim = createSimState('SOLO', 'paddy');
+    sim.p1.x = -0.88;
+    sim.p1.hp = 1;
+    let splashes = 0;
+    for (let i = 0; i < 3/dt && !sim.finished; i++) {
+      stepSim(sim, dt, emptyInput(), emptyInput());
+      for (const ev of sim.events) {
+        if (ev.type === 'mud_impact') {
+          splashes++;
+          assert.equal(sim.finished, false);
+          assert.ok(ev.x < -1);
+        }
+      }
+    }
+    assert.equal(splashes, 1);
+    assert.equal(sim.finished, true);
+    assert.equal(sim.p1.fallTimer, 0);
+    assert.equal(sim.distance, sim.speed * dt);
+  }
+});

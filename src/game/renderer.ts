@@ -1,3 +1,5 @@
+import { POLE_SPACING } from './paddyLayout';
+import { mudPose, MUD_IMPACT, MUD_RELEASE } from './mudFall';
 import { SCHOOLBOY_HEIGHT_3D } from './lowSunMath';
 import {
   OBSTACLE_SPECS,
@@ -824,13 +826,23 @@ export class StreetRenderer {
         this.spawnParticle(pt.sx, pt.sy - 68 * pt.scale, -110 - Math.random() * 70, -210 - Math.random() * 60, '#FFF', itemA, 16, 0.88);
         const label = ev.points > 0 ? `${spec.callout} +${ev.points}` : spec.callout;
         this.spawnPopup(pt.sx, pt.sy - 122 * pt.scale, label, ev.points > 0 ? '#FACC15' : '#FB7185', 1.2);
+      } else if (ev.type === 'mud_impact') {
+        this.shakeTrauma = 0.98;
       } else if (ev.type === 'fell_trap') {
+        if (ev.trap === 'paddy') {
+          if (ev.points) {
+            const pt = this.project(ev.x, ev.z);
+            this.spawnPopup(pt.sx, pt.sy - 100, '+' + ev.points, '#4ADE80', 1.2);
+          }
+          if (ev.victim === localSlot) this.damageVignette = 0.25;
+          continue;
+        }
         const pt = this.project(ev.x, ev.z);
         this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.8);
         if (ev.victim === localSlot) {
           this.damageVignette = 0.36;
         }
-        if (ev.trap === 'ditch' || ev.trap === 'paddy') {
+        if (ev.trap === 'ditch') {
           // High-speed photorealistic muddy water splash exploding out of the ditch / flooded rice field!
           this.spawnVfxBurst('splash', pt.sx, pt.sy - 26 * pt.scale, ev.side * -18, -68, 178 * pt.scale, 0.84, ev.side);
           this.spawnVfxBurst('splash', pt.sx + ev.side * 14, pt.sy - 14 * pt.scale, ev.side * 22, -46, 132 * pt.scale, 0.68, ev.side === 1 ? -1 : 1);
@@ -840,7 +852,7 @@ export class StreetRenderer {
               pt.sy - 24 * pt.scale,
               (Math.random() - 0.5) * 230,
               -140 - Math.random() * 140,
-              ev.trap === 'ditch' ? 'rgba(30, 88, 86, 0.85)' : 'rgba(120, 96, 58, 0.85)',
+              'rgba(30, 88, 86, 0.85)',
               'drop',
               6 + Math.random() * 5,
               0.72
@@ -1257,6 +1269,20 @@ export class StreetRenderer {
 
     switch (ob.kind) {
       case 'pole': {
+        if (ob.poleSlot !== undefined) {
+          // Canvas fallback for devices without WebGL.
+          const next = this.project(ob.x, ob.z + POLE_SPACING);
+          ctx.strokeStyle = '#343538';
+          ctx.lineWidth = Math.max(0.6, s);
+          for (const offset of [-9, 9]) {
+            const a = y - 264*s;
+            const b = next.sy - 264*next.scale*this.metrics.charScale;
+            ctx.beginPath();
+            ctx.moveTo(x + offset*s, a);
+            ctx.quadraticCurveTo((x + next.sx)/2, (a+b)/2 + 24*s, next.sx + offset*next.scale*this.metrics.charScale, b);
+            ctx.stroke();
+          }
+        }
         const spr = this.sprites.obPole;
         if (spr && spr.width > 0) {
           // Flip so overhead cables extend outward toward sidewalk edge; anchor base shaft cleanly at x
@@ -1717,6 +1743,12 @@ export class StreetRenderer {
       shadowScaleX = 1.15;
     }
 
+    if (w.fallType === 'paddy' && w.fallTimer > 0) {
+      const m = mudPose(w.fallTimer, w.fallSide);
+      if (m.t >= MUD_IMPACT && m.t < MUD_RELEASE + 0.21) {
+        this.drawMudImpact(x, pt.sy, this.metrics.roadHalfPx * pt.scale, w.fallSide, m.t - MUD_IMPACT);
+      }
+    }
     // 1. Soft realistic double-layer ground contact shadow (+ wet puddle / mud splat ring underfoot!)
     if (w.wetTimer > 0 && w.fallTimer <= 0) {
       const puddleA = Math.min(0.45, (w.wetTimer / 3.5) * 0.45);
@@ -1931,7 +1963,8 @@ export class StreetRenderer {
 
     // 6. Crisp identity badge & status cue above head
     if (w.fallTimer <= 0) {
-      const topAnchor = y - bob - drawnH * w.squashY;
+      const frogSpace = use3DWalker && w.muddyTimer > 5.4 ? drawnH * 0.18 : 0;
+      const topAnchor = y - bob - drawnH * w.squashY - frogSpace;
       if (isLaughing) {
         const haY = topAnchor - 10 - Math.abs(Math.sin(state.elapsed * 18)) * 6;
         ctx.font = '900 15px "Noto Sans TC", sans-serif';
@@ -1959,6 +1992,59 @@ export class StreetRenderer {
       ctx.strokeText(tag, x, topAnchor - 7);
       ctx.fillStyle = isP1 ? '#FDE047' : '#7DD3FC';
       ctx.fillText(tag, x, topAnchor - 7);
+    }
+  }
+
+  /** Reproject every frame so the splash stays under the kicking legs,
+   * including when the viewport changes during a fall. */
+  private drawMudImpact(x: number, y: number, unit: number, side: number, t: number) {
+    const ctx = this.ctx;
+    const fade = Math.min(1, (MUD_RELEASE - MUD_IMPACT + 0.21 - t)*5);
+    ctx.save();
+    ctx.translate(x, y - 0.035*unit);
+    ctx.scale(-side*unit, unit);
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = '#53331f';
+    ctx.beginPath();
+    ctx.ellipse(0,0,0.30,0.064,0,0,2*Math.PI);
+    ctx.fill();
+    for (let k = 0; k < 12; k++) {
+      const angle = k * Math.PI / 6;
+      const pulse = 0.5 + Math.sin(t*21 + k*3.7)*0.5;
+      ctx.fillStyle = k%2 ? '#785333' : '#986742';
+      ctx.beginPath();
+      ctx.ellipse(Math.cos(angle)*0.20,Math.sin(angle)*0.04 - 0.034*pulse,0.067,0.028 + 0.033*pulse,angle,0,2*Math.PI);
+      ctx.fill();
+    }
+    const splash = this.sprites.mudSplash;
+    if (splash && t < 0.32) {
+      const r = 0.37 + t*1.3;
+      ctx.globalAlpha = Math.min(1,(0.32-t)*5);
+      ctx.drawImage(splash,-r,-r*1.5,r*2,r*1.8);
+    }
+    for (let i=0; i<23; i++) {
+      const vx = Math.sin(i*3.7)*1.48 + 0.51;
+      const vy = 1.4 + (i*13 % 23)/12;
+      const dy = t*(4.4*t - vy);
+      if (dy > 0) continue;
+      const size = 0.06 + (i*5 % 13)*0.01;
+      ctx.globalAlpha = Math.min(fade, -dy*12);
+      ctx.drawImage(this.mudStamp,vx*t - size/2,dy - size/2,size,size);
+    }
+    ctx.restore();
+    if (t < 0.53) {
+      ctx.save();
+      ctx.translate(x - side*35, y - unit*0.62 - 50*t);
+      ctx.rotate(0.15*side);
+      ctx.globalAlpha = Math.min(1,(0.53-t)*6);
+      ctx.font = '900 24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#281b16';
+      ctx.lineWidth = 5;
+      ctx.strokeText('噗通！！',0,0);
+      ctx.fillStyle = '#ffdc49';
+      ctx.fillText('噗通！！',0,0);
+      ctx.restore();
     }
   }
 
@@ -2011,7 +2097,8 @@ export class StreetRenderer {
     const headPx = use3DWalker
       ? (SCHOOLBOY_HEIGHT_3D * this.metrics.roadHalfPx + 22) * pt.scale
       : 210 * pt.scale * this.metrics.charScale;
-    const by = Math.max(58, Math.round(pt.sy - headPx - bh));
+    const clearance = use3DWalker && w.muddyTimer > 5.4 ? headPx * 0.2 : 0;
+    const by = Math.max(58, Math.round(pt.sy - headPx - bh - clearance));
     const tailX = Math.max(bx + 12, Math.min(bx + bw - 12, Math.round(pt.sx)));
     return { bx, by, bw, bh, tailX };
   }

@@ -1,11 +1,11 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {
-  createDirectionalShadowPlane,
   createObstacleMesh3D,
   createSchoolboyRig,
   updateSchoolboyRig,
@@ -17,10 +17,10 @@ import {
   applyLowSunRimLight,
   applyPhotoAsphaltRoadHook,
   applyPhotoPaddyWaterHook,
-  createLowSunMountainMaterial,
   createLowSunRiceMaterial,
   createLowSunSkyMaterial,
 } from './lowSunShaders';
+import { LOOP_LENGTH, NEAR_CLIP_WRAP_Z, POLE_SPACING, POLE_RADIUS, POLE_X, POLE_SLOTS } from './paddyLayout';
 import { computeAlignedCameraParams, wrapLoopZ } from './paddy3dCamera';
 import {
   createProceduralMicroPbrMaps,
@@ -39,8 +39,6 @@ export interface Paddy3DMetrics {
   groundRatio: number;
 }
 
-const LOOP_LENGTH = 140; // ~10s scenic cycle at walking speed
-const NEAR_CLIP_WRAP_Z = 6;
 const ROAD_HALF_WIDTH = SCENES.paddy.roadHalfWidth; // Exact match with gameplay road edge (0.82)
 const ROAD_LEN = 176;
 const ROAD_REPEAT_Y = 58;
@@ -48,7 +46,6 @@ const PADDY_LEN = 196;
 const PADDY_REPEAT_X = 36;
 const PADDY_REPEAT_Y = 44;
 const PADDY_Y = -0.14;
-const POLE_SPACING = 20;
 
 // Photorealistic seamless DSLR Taiwan PBR Albedo Textures (auto-paired with Sobel Normal + Roughness maps!)
 const PBR_ASPHALT_URL = '/src/assets/images/pbr_taiwan_asphalt_1798094503908.jpg';
@@ -63,15 +60,7 @@ interface RecycledProp {
   slotZ: number;
   baseX: number;
   baseY: number;
-}
-
-interface RiceInstanceSlot {
-  x: number;
-  y: number;
-  slotZ: number;
-  scaleX: number;
-  scaleY: number;
-  rotY: number;
+  shadeRadius?: number;
 }
 
 interface ActiveObstacle3D {
@@ -167,59 +156,6 @@ function buildOrganicCanopyGeo(radius: number, seed: number): THREE.BufferGeomet
   return geo;
 }
 
-function buildMountainRidgeGeometry(
-  radius: number,
-  baseHeight: number,
-  peakAmp: number,
-  seed: number
-): THREE.BufferGeometry {
-  const segsX = 96;
-  const segsY = 10;
-  const positions: number[] = [];
-  const indices: number[] = [];
-
-  const ridgeNoise = (t: number): number => {
-    const a = Math.sin(t * 2.7 + seed) * 0.5 + 0.5;
-    const b = Math.sin(t * 6.3 + seed * 1.9) * 0.5 + 0.5;
-    const c = Math.sin(t * 13.7 + seed * 3.1) * 0.5 + 0.5;
-    const d = Math.abs(Math.sin(t * 4.1 + seed * 0.7));
-    return a * 0.42 + b * 0.3 + c * 0.14 + d * 0.24;
-  };
-
-  for (let iy = 0; iy <= segsY; iy++) {
-    const v = iy / segsY;
-    for (let ix = 0; ix <= segsX; ix++) {
-      const u = ix / segsX;
-      const theta = -Math.PI * 0.62 + u * Math.PI * 1.24;
-      const radialPush = radius + (1 - v) * 8.5;
-      const x = Math.sin(theta) * radialPush;
-      const z = -Math.cos(theta) * radialPush;
-
-      const valley = 1 - 0.36 * Math.exp(-theta * theta * 10);
-      const crestH = (baseHeight + ridgeNoise(theta * 3.2) * peakAmp) * valley;
-      const y = -2.2 + Math.pow(v, 0.85) * (crestH + 2.2);
-
-      positions.push(x, y, z);
-    }
-  }
-
-  for (let iy = 0; iy < segsY; iy++) {
-    for (let ix = 0; ix < segsX; ix++) {
-      const a = iy * (segsX + 1) + ix;
-      const b = a + 1;
-      const c = a + (segsX + 1);
-      const d = c + 1;
-      indices.push(a, b, c, b, d, c);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
 /**
  * Photorealistic PBR + HDR Bloom《Low Sun》3D Countryside World (`鄉間稻田小路`):
  * - Real seamless DSLR PBR textures (asphalt, flooded rice paddy, weathered concrete,
@@ -242,6 +178,7 @@ export class Paddy3DWorld {
 
   private readonly skyMat: THREE.ShaderMaterial;
   private readonly riceMat: THREE.ShaderMaterial;
+  private readonly sceneryTravel = { value: 0 };
   private readonly paddyTimeUniform = { value: 0 };
 
   private readonly asphaltMaps: PbrMaterialMaps;
@@ -256,22 +193,21 @@ export class Paddy3DWorld {
   private readonly sharedConcreteMat: THREE.MeshStandardMaterial;
 
   private readonly recycledProps: RecycledProp[] = [];
-  private readonly riceSlots: RiceInstanceSlot[] = [];
   private riceInstancedMesh!: THREE.InstancedMesh;
-  private readonly dummyObj = new THREE.Object3D();
+  readonly economy: boolean;
 
   private readonly p1Rig: SchoolboyRig;
   private readonly p2Rig: SchoolboyRig;
   private readonly obstacleGroup = new THREE.Group();
   private readonly activeObstacles = new Map<number, ActiveObstacle3D>();
 
-  private readonly disposables: Array<THREE.BufferGeometry | THREE.Material> = [];
+  private readonly disposables: Array<THREE.BufferGeometry | THREE.Material | THREE.Texture> = [];
   private disposed = false;
   private lastRenderMs = 0;
   private swSync: WebGLSync | null = null;
   private metrics: Paddy3DMetrics = {
-    width: 1280,
-    height: 720,
+    width: 1,
+    height: 1,
     horizonY: 280,
     groundSpan: 440,
     roadHalfPx: 300,
@@ -281,21 +217,23 @@ export class Paddy3DWorld {
   constructor(mount: HTMLElement) {
     this.mount = mount;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.economy = this.isSoftwareGl || window.matchMedia('(any-pointer: coarse), (max-width: 600px)').matches;
+    const fullEffects = !this.economy;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: fullEffects,
       alpha: false,
-      powerPreference: 'high-performance',
+      powerPreference: this.economy ? 'low-power' : 'default',
       preserveDrawingBuffer: this.isSoftwareGl,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.shadowMap.enabled = fullEffects;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.setPixelRatio(this.economy ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
 
-    const maxAniso = this.isSoftwareGl ? 1 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy() || 1);
+    const maxAniso = this.isSoftwareGl ? 1 : Math.min(this.economy ? 2 : 4, this.renderer.capabilities.getMaxAnisotropy() || 1);
 
     const canvas = this.renderer.domElement;
     canvas.style.position = 'absolute';
@@ -322,12 +260,11 @@ export class Paddy3DWorld {
     this.camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.2, 340);
     this.camera.rotation.set(0, 0, 0);
 
-    // HDR EffectComposer + UnrealBloomPass + OutputPass on hardware GPUs
-    // (Bypassed on CPU SwiftShader software WebGL per Three.js postprocessing guidelines so frames stay responsive!)
+    // Skip HDR postprocessing on mobile and software WebGL.
     let composer: EffectComposer | null = null;
     let bloomPass: UnrealBloomPass | null = null;
     let composerRT: THREE.WebGLRenderTarget | null = null;
-    if (!this.isSoftwareGl) {
+    if (fullEffects) {
       try {
         const rtType = this.renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
         composerRT = new THREE.WebGLRenderTarget(this.metrics.width, this.metrics.height, {
@@ -338,9 +275,9 @@ export class Paddy3DWorld {
         composer.addPass(new RenderPass(this.scene, this.camera));
         bloomPass = new UnrealBloomPass(
           new THREE.Vector2(this.metrics.width, this.metrics.height),
-          0.34, // tasteful cinematic optical bloom strength
+          0.095, // tasteful cinematic optical bloom strength
           0.58, // soft golden atmospheric spread radius
-          0.92  // HDR threshold: only sun disc, water glints, dusk windows & red taillights bloom!
+          1.2  // HDR threshold: only sun disc, water glints, dusk windows & red taillights bloom!
         );
         composer.addPass(bloomPass);
         composer.addPass(new OutputPass());
@@ -368,7 +305,7 @@ export class Paddy3DWorld {
     const sunLight = new THREE.DirectionalLight(LOW_SUN_PALETTE.sunLightHex, 2.75);
     sunLight.position.set(sunDir.x * 42, sunDir.y * 42 + 2.5, sunDir.z * 42 - 14);
     sunLight.target.position.set(0, 0, -14);
-    if (!this.isSoftwareGl) {
+    if (fullEffects) {
       sunLight.castShadow = true;
       sunLight.shadow.mapSize.set(1024, 1024);
       sunLight.shadow.camera.near = 2;
@@ -391,14 +328,18 @@ export class Paddy3DWorld {
 
     const roadMat = applyPhotoAsphaltRoadHook(
       new THREE.MeshStandardMaterial({
-        color: 0x9c9a96,
+        color: 0xb5b3b0,
         roughness: 1.0,
         metalness: 0.0,
         envMapIntensity: 0.22,
-        normalScale: new THREE.Vector2(0.52, 0.52),
+        normalScale: new THREE.Vector2(0.18, 0.18),
       }),
       sunDir,
-      ROAD_HALF_WIDTH
+      ROAD_HALF_WIDTH,
+      this.sceneryTravel,
+      POLE_SPACING,
+      POLE_X,
+      NEAR_CLIP_WRAP_Z
     );
     this.disposables.push(roadMat);
     this.asphaltMaps = loadPhotorealPbrMaterialMaps(PBR_ASPHALT_URL, 'asphalt', {
@@ -416,15 +357,22 @@ export class Paddy3DWorld {
     roadMat.normalMap = this.asphaltMaps.normalMap;
     roadMat.roughnessMap = this.asphaltMaps.roughnessMap;
 
+    const fieldShade = new THREE.CanvasTexture(document.createElement('canvas'));
+    fieldShade.wrapT = THREE.RepeatWrapping;
+    fieldShade.flipY = false;
+    this.disposables.push(fieldShade);
     const paddyMat = applyPhotoPaddyWaterHook(
       new THREE.MeshStandardMaterial({
-        color: 0xc2c8bc,
+        color: 0x9eb375,
         roughness: 1.0,
-        metalness: 0.06,
-        normalScale: new THREE.Vector2(1.25, 1.25),
+        metalness: 0.0,
+        envMapIntensity: 0.18,
+        normalScale: new THREE.Vector2(0.45, 0.45),
       }),
       sunDir,
-      this.paddyTimeUniform
+      this.paddyTimeUniform,
+      this.sceneryTravel,
+      fieldShade
     );
     this.disposables.push(paddyMat);
     this.paddyMaps = loadPhotorealPbrMaterialMaps(PBR_PADDY_URL, 'paddy', {
@@ -483,7 +431,7 @@ export class Paddy3DWorld {
         color: 0x8c251d,
         roughness: 0.88,
         metalness: 0.04,
-        normalScale: new THREE.Vector2(1.25, 1.25),
+        normalScale: new THREE.Vector2(0.45, 0.45),
       }),
       sunDir,
       0.44
@@ -548,21 +496,23 @@ export class Paddy3DWorld {
       new THREE.MeshStandardMaterial({
         color: 0xd8e0cc,
         roughness: 0.92,
-        metalness: 0.02,
-        normalScale: new THREE.Vector2(1.9, 1.9),
+        metalness: 0.0,
+        envMapIntensity: 0.08,
+        normalScale: new THREE.Vector2(0.32, 0.32),
       }),
       sunDir,
-      0.68
+      0.14
     );
     const foliageMatB = applyLowSunRimLight(
       new THREE.MeshStandardMaterial({
         color: 0xb0bc9e,
         roughness: 0.96,
-        metalness: 0.02,
-        normalScale: new THREE.Vector2(1.8, 1.8),
+        metalness: 0.0,
+        envMapIntensity: 0.08,
+        normalScale: new THREE.Vector2(0.26, 0.26),
       }),
       sunDir,
-      0.52
+      0.12
     );
     this.disposables.push(foliageMatA, foliageMatB);
     this.foliageMaps = loadPhotorealPbrMaterialMaps(PBR_FOLIAGE_URL, 'foliage', {
@@ -586,34 +536,19 @@ export class Paddy3DWorld {
     foliageMatB.normalMap = this.foliageMaps.normalMap;
     foliageMatB.roughnessMap = this.foliageMaps.roughnessMap;
 
-    // 1. Atmospheric Golden-Hour HDR Sky Dome
-    this.skyMat = createLowSunSkyMaterial(sunDir, LOW_SUN_PALETTE.fogHex, useHdrComposer);
-    const skyGeo = new THREE.SphereGeometry(280, 32, 20);
-    this.disposables.push(skyGeo, this.skyMat);
-    this.scene.add(new THREE.Mesh(skyGeo, this.skyMat));
-
-    // 2. Sculpted 3D Central Mountain Range Horizon Layers
-    const farMtGeo = buildMountainRidgeGeometry(176, 4.2, 8.2, 1.3);
-    const farMtMat = createLowSunMountainMaterial(
-      sunDir,
-      LOW_SUN_PALETTE.fogHex,
-      0x1e263b,
-      0.44,
-      useHdrComposer
+    // Place the mountains at infinity, behind every real piece of geometry.
+    const plate = new THREE.TextureLoader().load(
+      '/src/assets/images/taiwan_paddy_pov_1797667737647.jpg',
+      () => { if (!this.disposed) this.skyMat.uniforms.uReady.value = true; }
     );
-    this.disposables.push(farMtGeo, farMtMat);
-    this.scene.add(new THREE.Mesh(farMtGeo, farMtMat));
-
-    const nearMtGeo = buildMountainRidgeGeometry(142, 1.4, 4.4, 4.7);
-    const nearMtMat = createLowSunMountainMaterial(
-      sunDir,
-      LOW_SUN_PALETTE.fogHex,
-      0x2a2427,
-      0.28,
-      useHdrComposer
-    );
-    this.disposables.push(nearMtGeo, nearMtMat);
-    this.scene.add(new THREE.Mesh(nearMtGeo, nearMtMat));
+    this.disposables.push(plate);
+    plate.colorSpace = THREE.SRGBColorSpace;
+    this.skyMat = createLowSunSkyMaterial(plate, LOW_SUN_PALETTE.fogHex, useHdrComposer);
+    const sky = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(2, 2)), this.skyMat);
+    sky.frustumCulled = false;
+    sky.renderOrder = 1;
+    this.disposables.push(this.skyMat);
+    this.scene.add(sky);
 
     // 3. Photorealistic PBR Asphalt Road Mesh
     const roadGeo = new THREE.PlaneGeometry(ROAD_HALF_WIDTH * 2 + 0.18, ROAD_LEN, 1, 1);
@@ -641,6 +576,8 @@ export class Paddy3DWorld {
       sunDir,
       LOW_SUN_PALETTE.fogHex,
       LOW_SUN_PALETTE.fogDensity,
+      fieldShade,
+      this.sceneryTravel,
       useHdrComposer
     );
     this.disposables.push(this.riceMat);
@@ -655,6 +592,9 @@ export class Paddy3DWorld {
       shrineRedMat,
       shrineRoofMat
     );
+
+    this.bakeFieldShade(fieldShade);
+    this.batchRoadsideMeshes(grassEmbankMat);
 
     // 8. Live 3D Articulated Taiwanese Schoolboys with Woven Cloth PBR Maps
     this.p1Rig = createSchoolboyRig('p1', sunDir, this.fabricMaps);
@@ -694,7 +634,36 @@ export class Paddy3DWorld {
   }
 
   private buildRoadEmbankments(grassEmbankMat: THREE.MeshStandardMaterial): void {
-    const bankWidth = 0.88;
+    const bankWidth = 0.57;
+    // Weathered concrete channel lips frame the recessed drain.
+    const channelGeo = this.trackGeo(new THREE.BoxGeometry(0.072, 0.17, ROAD_LEN));
+    const uv = channelGeo.attributes.uv;
+    const pos = channelGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      uv.setXY(i, pos.getX(i) + pos.getY(i), -pos.getZ(i) * 0.2);
+    }
+    const channelMat = new THREE.MeshLambertMaterial({ color: 0x978e79, map: this.concreteMaps.map });
+    channelMat.onBeforeCompile = shader => {
+      shader.uniforms.uTravel = this.sceneryTravel;
+      shader.vertexShader = 'uniform float uTravel;\n' + shader.vertexShader.replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        vMapUv.y += uTravel * 0.2 * mapTransform[1][1];`
+      );
+    };
+    const floorGeo = this.trackGeo(new THREE.BoxGeometry(0.21, 0.025, ROAD_LEN));
+    const floorMat = new THREE.MeshBasicMaterial({color: 0x45493e});
+    this.disposables.push(channelMat, floorMat);
+    for (const side of [-1, 1]) {
+      for (const offset of [0.54, 0.81]) {
+        const wall = new THREE.Mesh(channelGeo, channelMat);
+        wall.position.set(side * (ROAD_HALF_WIDTH + offset), -0.127, 14 - ROAD_LEN / 2);
+        this.scene.add(wall);
+      }
+      const floor = new THREE.Mesh(floorGeo, floorMat);
+      floor.position.set(side * (ROAD_HALF_WIDTH + 0.675), -0.14, 14 - ROAD_LEN / 2);
+      this.scene.add(floor);
+    }
     const slopeDrop = Math.abs(PADDY_Y) + 0.02;
     const bankHyp = Math.hypot(bankWidth, slopeDrop);
     const slopeAngle = Math.atan2(slopeDrop, bankWidth);
@@ -719,39 +688,159 @@ export class Paddy3DWorld {
     const rand = makeSeededRand(90210);
     const clumpGeo = this.trackGeo(buildRiceClumpGeometry());
 
-    // Dense 3D swaying foreground/midground rice tufts rising out of the photorealistic paddy texture
-    for (let zSlot = 0; zSlot < LOOP_LENGTH; zSlot += 1.55) {
-      for (const side of [-1, 1] as const) {
-        if (rand() < 0.78) {
-          this.riceSlots.push({
-            x: side * (ROAD_HALF_WIDTH + 0.22 + rand() * 0.36),
-            y: -0.05 - rand() * 0.06,
-            slotZ: zSlot + rand() * 1.0,
-            scaleX: 1.0 + rand() * 0.5,
-            scaleY: 0.92 + rand() * 0.6,
-            rotY: rand() * Math.PI * 2,
-          });
+    // Each instance stores a permanent row position. The vertex shader scrolls
+    // two 28 m parcels in sync with the dikes without uploading matrices per frame.
+    const loop = this.riceMat.uniforms.uLoop.value as number;
+    const matrices: THREE.Matrix4[] = [];
+    const stalk = new THREE.Object3D();
+    for (let row = 0; row < loop; row += 0.4) {
+      for (const side of [-1, 1]) {
+        if (rand() < 0.75) {
+          stalk.position.set(side * (0.96 + rand() * 0.28), -0.064, row);
+          stalk.scale.set(0.85, 0.28 + rand() * 0.42, 0.85);
+          stalk.rotation.y = rand() * Math.PI;
+          stalk.updateMatrix();
+          matrices.push(stalk.matrix.clone());
         }
-
-        const cols = this.isSoftwareGl ? 3 : 4;
+        if (Math.abs(row % 28 - 14) < 0.52) continue;
+        const cols = this.economy ? 9 : 14;
         for (let c = 0; c < cols; c++) {
-          const baseDist = ROAD_HALF_WIDTH + 1.0 + c * 1.15;
-          if (zSlot % 28 < 2.2) continue;
-          this.riceSlots.push({
-            x: side * (baseDist + (rand() - 0.5) * 0.25),
-            y: PADDY_Y - 0.01,
-            slotZ: zSlot + (rand() - 0.5) * 0.5,
-            scaleX: 1.12 + rand() * 0.45,
-            scaleY: 0.88 + rand() * 0.45,
-            rotY: rand() * Math.PI * 2,
-          });
+          stalk.position.set(side * (1.69 + c * 0.39 + rand() * 0.09), PADDY_Y - 0.015, row + rand() * 0.1);
+          stalk.scale.set(1.65, 1.15 + rand() * 0.55, 1.65);
+          stalk.rotation.y = rand() * Math.PI * 2;
+          stalk.updateMatrix();
+          matrices.push(stalk.matrix.clone());
         }
       }
     }
-
-    this.riceInstancedMesh = new THREE.InstancedMesh(clumpGeo, this.riceMat, this.riceSlots.length);
+    this.riceInstancedMesh = new THREE.InstancedMesh(clumpGeo, this.riceMat, matrices.length);
+    matrices.forEach((m, i) => this.riceInstancedMesh.setMatrixAt(i, m));
     this.riceInstancedMesh.frustumCulled = false;
     this.scene.add(this.riceInstancedMesh);
+  }
+
+  // Bake one 40 x 140 m strip. Both the water and swaying rice read the same
+  // transmittance mask so no real-time shadow map is needed for landmarks.
+  private bakeFieldShade(texture: THREE.CanvasTexture) {
+    const canvas = texture.image as HTMLCanvasElement;
+    canvas.width = 256;
+    canvas.height = 1024;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.scale(canvas.width / 40, canvas.height / LOOP_LENGTH);
+    const patch = (x: number, z: number, width: number, length: number, strength: number) => {
+      ctx.save();
+      ctx.translate(x + 20, z);
+      ctx.rotate(0.19);
+      ctx.scale(width, length);
+      const fade = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      fade.addColorStop(0, `rgba(0,0,0,${strength})`);
+      fade.addColorStop(0.55, `rgba(0,0,0,${strength * 0.72})`);
+      fade.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = fade;
+      ctx.fillRect(-1,-1,2,2);
+      ctx.restore();
+    };
+    for (const prop of this.recycledProps) {
+      const size = prop.shadeRadius;
+      if (!size) continue;
+      for (const offset of [0, LOOP_LENGTH]) {
+        const z = prop.slotZ + offset;
+        patch(prop.baseX, z, size, size, 0.86);
+        patch(prop.baseX - size*0.45, z - size*2.4, size*1.28, size*2.65, 0.63);
+      }
+    }
+    texture.needsUpdate = true;
+  }
+
+  /** Bake repeated rigid props into one draw per dedicated material. Move the
+   * whole prop at the loop seam, including vertices of long sagging wires. */
+  private batchRoadsideMeshes(bank: THREE.Material) {
+    const batches = new Map<THREE.Material, THREE.Mesh[]>();
+    const slots = new Map<THREE.Mesh, number>();
+    for (const { obj, baseX, baseY, slotZ } of this.recycledProps) {
+      obj.position.set(baseX, baseY, 0);
+      obj.updateMatrixWorld(true);
+      obj.traverse(child => {
+        if (!(child instanceof THREE.Mesh)) return;
+        const mat = child.material;
+        // Leave shared gameplay/ground materials and sorted shadows untouched.
+        if (Array.isArray(mat) || mat.transparent || mat === bank || mat === this.sharedConcreteMat) return;
+        if (!batches.has(mat)) batches.set(mat, []);
+        batches.get(mat)!.push(child);
+        slots.set(child, slotZ);
+      });
+    }
+    for (const [mat, meshes] of batches) {
+      if (meshes.length < 3) continue;
+      const parts = meshes.map(mesh => {
+        const geo = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        geo.applyMatrix4(mesh.matrixWorld);
+        const slot = new Float32Array(geo.attributes.position.count).fill(slots.get(mesh)!);
+        geo.setAttribute('aSlot', new THREE.BufferAttribute(slot, 1));
+        return geo;
+      });
+      const merged = mergeGeometries(parts);
+      parts.forEach(part => part.dispose());
+      if (!merged) continue;
+      const compile = mat.onBeforeCompile.bind(mat);
+      const key = mat.customProgramCacheKey();
+      mat.customProgramCacheKey = () => key + '_roadside';
+      mat.onBeforeCompile = (shader, renderer) => {
+        compile(shader, renderer);
+        shader.uniforms.uTravel = this.sceneryTravel;
+        shader.vertexShader = 'attribute float aSlot; uniform float uTravel;\n' + shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          transformed.z += ${NEAR_CLIP_WRAP_Z.toFixed(1)} - mod(aSlot - uTravel, ${LOOP_LENGTH.toFixed(1)});`
+        );
+      };
+      const batch = new THREE.Mesh(this.trackGeo(merged), mat);
+      batch.frustumCulled = false;
+      this.scene.add(batch);
+      meshes.forEach(mesh => mesh.removeFromParent());
+    }
+  }
+
+  private addVillageSign(slotZ: number, title: string, subtitle: string, steel: THREE.Material) {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 224;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#075648';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.strokeStyle = ctx.fillStyle = '#fffde7';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.roundRect(10, 10, 492, 204, 15);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 96px sans-serif';
+    ctx.fillText(title, 308, 117);
+    ctx.font = 'bold 42px sans-serif';
+    ctx.fillText(subtitle, 308, 176);
+    ctx.lineWidth = 18;
+    ctx.beginPath();
+    ctx.moveTo(45, 100);
+    ctx.lineTo(89, 54);
+    ctx.lineTo(133, 100);
+    ctx.moveTo(89, 54);
+    ctx.lineTo(89, 175);
+    ctx.stroke();
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const face = new THREE.MeshBasicMaterial({ map });
+    this.disposables.push(map, face);
+    const sign = new THREE.Group();
+    const panel = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(1.16, 0.51)), face);
+    panel.position.set(0, 1.73, 0.045);
+    const support = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.03, 0.04, 1.82, 8)), steel);
+    support.position.y = 0.91;
+    sign.add(support, panel);
+    sign.rotation.y = 0.14;
+    this.scene.add(sign);
+    this.recycledProps.push({obj: sign, slotZ, baseX: -1.61, baseY: -0.08});
   }
 
   private buildCountrysideScenery(
@@ -783,9 +872,7 @@ export class Paddy3DWorld {
     );
     this.disposables.push(barkMat);
 
-    const warnYellow = this.makeRimMat(0xeab308, 0.45, 0.08, 0.55);
     const warnBlack = this.makeRimMat(0x181a1f, 0.65, 0.05, 0.3);
-    const delineatorOrange = this.makeRimMat(0xff6b1a, 0.2, 0.2, 0.85, 0xff5a00, 0.75);
 
     const stainlessMat = this.makeRimMat(0xcbd5e1, 0.20, 0.88, 0.72);
     // HDR emissive (> 1.4) so UnrealBloomPass makes dusk windows & shrine lanterns softly glow!
@@ -808,7 +895,25 @@ export class Paddy3DWorld {
     }
 
     // 2. Roadside Weathered Concrete Taipower Utility Poles + Continuous Sagging Catenary Wires
-    const poleX = ROAD_HALF_WIDTH + 0.66;
+    // A diagonal warning sleeve like the ones at the edge of farm roads.
+    const sleeve = document.createElement('canvas');
+    sleeve.width = sleeve.height = 128;
+    const paint = sleeve.getContext('2d')!;
+    paint.fillStyle = '#26261f';
+    paint.fillRect(0, 0, 128, 128);
+    paint.strokeStyle = '#ecc044';
+    paint.lineWidth = 12;
+    for (let y = 0; y <= 256; y += 32) {
+      paint.beginPath();
+      paint.moveTo(0, y);
+      paint.lineTo(128, y - 128);
+      paint.stroke();
+    }
+    const sleeveMap = new THREE.CanvasTexture(sleeve);
+    sleeveMap.colorSpace = THREE.SRGBColorSpace;
+    const sleeveMat = new THREE.MeshLambertMaterial({ map: sleeveMap });
+    const sleeveGeo = this.trackGeo(new THREE.CylinderGeometry(0.096, POLE_RADIUS, 0.65, 12, 1, true));
+    this.disposables.push(sleeveMat, sleeveMap);
     const poleShaftGeo = this.trackGeo(new THREE.CylinderGeometry(0.062, 0.098, 4.6, 10));
     const crossGeo = this.trackGeo(new THREE.BoxGeometry(1.05, 0.06, 0.06));
     const insGeo = this.trackGeo(new THREE.CylinderGeometry(0.025, 0.032, 0.09, 8));
@@ -822,25 +927,22 @@ export class Paddy3DWorld {
       const sag = wIdx === 1 ? 0.56 : 0.68;
       const curve = new THREE.QuadraticBezierCurve3(
         new THREE.Vector3(wx, yTop, 0),
-        new THREE.Vector3(wx, yTop - sag, -POLE_SPACING * 0.5),
-        new THREE.Vector3(wx, yTop, -POLE_SPACING)
+        new THREE.Vector3(wx, yTop - sag, POLE_SPACING * 0.5),
+        new THREE.Vector3(wx, yTop, POLE_SPACING)
       );
       wireGeos.push(this.trackGeo(new THREE.TubeGeometry(curve, 14, 0.012, 4, false)));
     }
 
-    for (let z = 0; z < LOOP_LENGTH; z += POLE_SPACING) {
+    for (const z of POLE_SLOTS) {
       const poleGrp = new THREE.Group();
 
       const shaft = new THREE.Mesh(poleShaftGeo, concreteMat);
       shaft.position.y = 2.22;
       poleGrp.add(shaft);
 
-      for (let i = 0; i < 3; i++) {
-        const bGeo = this.trackGeo(new THREE.CylinderGeometry(0.098, 0.1, 0.12, 10));
-        const b = new THREE.Mesh(bGeo, i % 2 === 0 ? warnYellow : warnBlack);
-        b.position.y = 0.2 + i * 0.12;
-        poleGrp.add(b);
-      }
+      const warning = new THREE.Mesh(sleeveGeo, sleeveMat);
+      warning.position.y = 0.41;
+      poleGrp.add(warning);
 
       const cross = new THREE.Mesh(crossGeo, steelMat);
       cross.position.set(0, 4.18, 0);
@@ -862,48 +964,52 @@ export class Paddy3DWorld {
         poleGrp.add(new THREE.Mesh(wg, wireMat));
       }
 
-      const sh = createDirectionalShadowPlane(LOW_SUN_PALETTE.sunDir, 0.24, 3.2, 0.42);
-      this.disposables.push(sh.geo, sh.mat);
-      sh.mesh.position.y = 0.02;
-      poleGrp.add(sh.mesh);
-
       this.scene.add(poleGrp);
       this.recycledProps.push({
         obj: poleGrp,
         slotZ: z,
-        baseX: poleX,
+        baseX: POLE_X,
         baseY: -0.06,
       });
     }
 
-    // 3. Taiwanese Roadside Yellow-Black Reflective Delineator Posts every 14m
-    const delPostGeo = this.trackGeo(new THREE.CylinderGeometry(0.028, 0.032, 0.48, 8));
-    const delCapGeo = this.trackGeo(new THREE.BoxGeometry(0.068, 0.095, 0.035));
-    for (let z = 5; z < LOOP_LENGTH; z += 14) {
-      for (const side of [-1, 1] as const) {
-        const postGrp = new THREE.Group();
-        const post = new THREE.Mesh(delPostGeo, warnBlack);
-        post.position.y = 0.24;
-        postGrp.add(post);
-
-        const cap = new THREE.Mesh(delCapGeo, delineatorOrange);
-        cap.position.set(0, 0.44, 0.015);
-        postGrp.add(cap);
-
-        this.scene.add(postGrp);
-        this.recycledProps.push({
-          obj: postGrp,
-          slotZ: z + (side > 0 ? 4 : 0),
-          baseX: side * (ROAD_HALF_WIDTH + 0.14),
-          baseY: -0.02,
-        });
-      }
-    }
+    this.addVillageSign(28, '稻香里', 'Daoxiang', steelMat);
+    this.addVillageSign(102, '水尾橋', 'Shuiwei Bridge', steelMat);
 
     // 4. Photorealistic PBR Banyan Trees (Furrowed Bark + Displaced Leafy Canopy Clusters + Aerial Roots!)
     const canopyGeoA = this.trackGeo(buildOrganicCanopyGeo(0.92, 1.2));
     const canopyGeoB = this.trackGeo(buildOrganicCanopyGeo(0.70, 3.7));
     const canopyGeoC = this.trackGeo(buildOrganicCanopyGeo(0.60, 7.1));
+
+    // A sparse outer layer breaks the silhouette of the opaque crown.
+    // Generate this cutout once, then batch all leaf clusters together.
+    const leaves = document.createElement('canvas');
+    leaves.width = leaves.height = 256;
+    const brush = leaves.getContext('2d')!;
+    const leafRand = makeSeededRand(937);
+    for (let twig = 0; twig < 38; twig++) {
+      const angle = leafRand() * Math.PI * 2;
+      const length = 45 + leafRand()*66;
+      const dx = Math.cos(angle), dy = Math.sin(angle);
+      brush.strokeStyle = '#443e21';
+      brush.beginPath();
+      brush.moveTo(128,128);
+      brush.lineTo(128 + length*dx,128 + length*dy);
+      brush.stroke();
+      for (let k = 0; k < 18; k++) {
+        const d = length * (0.32 + leafRand()*0.68);
+        const side = (k%2 ? 1 : -1) * (3 + leafRand()*11);
+        brush.fillStyle = ['#263a19','#475524','#66722a','#91a343','#354922'][Math.floor(leafRand()*5)];
+        brush.beginPath();
+        brush.ellipse(128 + dx*d - dy*side,128 + dy*d + dx*side,6 + leafRand()*7,3 + leafRand()*3,angle + side*0.08,0,2*Math.PI);
+        brush.fill();
+      }
+    }
+    const leafMap = new THREE.CanvasTexture(leaves);
+    leafMap.colorSpace = THREE.SRGBColorSpace;
+    const fringe = new THREE.MeshBasicMaterial({map: leafMap, alphaTest: 0.52, side: THREE.DoubleSide});
+    this.disposables.push(fringe,leafMap);
+    const branchGeo = this.trackGeo(new THREE.PlaneGeometry(1,1));
 
     const buildTree = (scale: number): THREE.Group => {
       const grp = new THREE.Group();
@@ -945,10 +1051,23 @@ export class Paddy3DWorld {
       ];
       for (const [px, py, pz, geo, isLight] of puffs) {
         const puff = new THREE.Mesh(geo, isLight ? foliageMatA : foliageMatB);
-        puff.scale.set(1.14 * scale, 0.84 * scale, 1.06 * scale);
+        puff.scale.set(0.97 * scale, 0.73 * scale, 0.91 * scale);
         puff.position.set(px * scale, py * scale, pz * scale);
         puff.rotation.y = rand() * Math.PI * 2;
         grp.add(puff);
+        const radius = geo === canopyGeoA ? 0.92 : geo === canopyGeoB ? 0.7 : 0.6;
+        for (let n = 0; n < 7; n++) {
+          const az = n * 2.4 + rand();
+          const h = rand()*1.8 - 0.85;
+          const spread = Math.sqrt(1 - h*h);
+          const sprig = new THREE.Mesh(branchGeo,fringe);
+          sprig.position.set(
+            px + Math.cos(az)*spread*radius, py + h*radius*0.78, pz + Math.sin(az)*spread*radius
+          ).multiplyScalar(scale);
+          sprig.scale.setScalar(scale * radius * (0.75 + rand()*0.58));
+          sprig.rotation.set(rand()-0.5,az,rand()*3);
+          grp.add(sprig);
+        }
       }
       return grp;
     };
@@ -967,7 +1086,7 @@ export class Paddy3DWorld {
       const t = buildTree(spot.scale);
       t.rotation.y = rand() * Math.PI * 2;
       this.scene.add(t);
-      this.recycledProps.push({ obj: t, slotZ: spot.slotZ, baseX: spot.x, baseY: PADDY_Y });
+      this.recycledProps.push({ obj: t, slotZ: spot.slotZ, baseX: spot.x, shadeRadius: spot.scale * 1.3, baseY: PADDY_Y });
     }
 
     // 5. Photorealistic PBR Taiwanese Farmhouses (`農舍`) — Weathered Concrete + Corrugated Tin Roof + Stainless Water Tower + HDR Dusk Windows
@@ -1019,7 +1138,7 @@ export class Paddy3DWorld {
       const h = buildFarmhouse();
       h.rotation.y = hs.rotY;
       this.scene.add(h);
-      this.recycledProps.push({ obj: h, slotZ: hs.slotZ, baseX: hs.x, baseY: PADDY_Y });
+      this.recycledProps.push({ obj: h, slotZ: hs.slotZ, baseX: hs.x, shadeRadius: 3.2, baseY: PADDY_Y });
     }
 
     // 6. Traditional Roadside Earth God Shrine (`土地公廟`) with Concrete Plinth, Glowing Altar & Red Lanterns
@@ -1045,7 +1164,7 @@ export class Paddy3DWorld {
     roofRidge.position.y = 1.72;
     shrine.add(roofRidge);
 
-    for (const lx of [-0.52, 0.52]) {
+    for (const lx of [-0.18, 0.18]) {
       const lantern = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.095, 10, 8)), lanternMat);
       lantern.scale.set(0.85, 1.18, 0.85);
       lantern.position.set(lx, 1.12, 0.56);
@@ -1053,7 +1172,7 @@ export class Paddy3DWorld {
     }
     shrine.rotation.y = 0.48;
     this.scene.add(shrine);
-    this.recycledProps.push({ obj: shrine, slotZ: 58, baseX: -3.9, baseY: PADDY_Y + 0.04 });
+    this.recycledProps.push({ obj: shrine, slotZ: 58, baseX: -3.9, shadeRadius: 1.4, baseY: PADDY_Y + 0.04 });
   }
 
   private syncObstacles(state: SimState): void {
@@ -1061,13 +1180,15 @@ export class Paddy3DWorld {
 
     for (let i = 0; i < state.obstacles.length; i++) {
       const ob = state.obstacles[i];
+      // Pole geometry already belongs to the wired row above.
+      if (ob.kind === 'pole') continue;
       if (ob.z < 2.2 || ob.z > 148) continue;
       seenIds.add(ob.id);
 
       let entry = this.activeObstacles.get(ob.id);
       if (!entry || entry.kind !== ob.kind) {
         if (entry) this.disposeObstacle(entry);
-        const bundle = createObstacleMesh3D(ob.kind, LOW_SUN_PALETTE.sunDir, this.sharedConcreteMat);
+        const bundle = createObstacleMesh3D(ob.kind, LOW_SUN_PALETTE.sunDir);
         this.obstacleGroup.add(bundle.group);
         entry = { id: ob.id, kind: ob.kind, bundle };
         this.activeObstacles.set(ob.id, entry);
@@ -1076,8 +1197,6 @@ export class Paddy3DWorld {
       entry.bundle.group.position.set(ob.x, 0, -ob.z);
       if (ob.kind === 'cart') {
         entry.bundle.group.rotation.y = ob.side > 0 ? -0.04 : 0.04;
-      } else if (ob.kind === 'pole') {
-        entry.bundle.group.rotation.y = ob.side > 0 ? 0 : Math.PI;
       }
     }
 
@@ -1122,6 +1241,11 @@ export class Paddy3DWorld {
       PLAYER_BASE_Z
     );
 
+    const skyHeight = Math.max(1, metrics.horizonY);
+    const cropScale = Math.max(metrics.width / 1200, skyHeight / 340);
+    this.skyMat.uniforms.uCrop.value.set(
+      metrics.width / (1200 * cropScale), skyHeight / (896 * cropScale), skyHeight / metrics.height
+    );
     this.camera.fov = params.fovDeg;
     this.camera.aspect = Math.max(0.1, metrics.width / Math.max(1, metrics.height));
     this.camera.position.set(0, params.camY, 0);
@@ -1165,9 +1289,10 @@ export class Paddy3DWorld {
     const { distance, elapsed } = state;
 
     // 1. Update shader uniforms & zero-slip world-space scrolling of photorealistic PBR textures
-    this.skyMat.uniforms.uTime.value = elapsed;
+    this.riceMat.uniforms.uTravel.value = distance % this.riceMat.uniforms.uLoop.value;
     this.riceMat.uniforms.uTime.value = elapsed;
     this.paddyTimeUniform.value = elapsed;
+    this.sceneryTravel.value = distance % LOOP_LENGTH;
 
     // PlaneGeometry UV.y runs opposite to -Z (moving texture toward +Z / viewer as distance increases!)
     const roadOffsetY = (distance * (ROAD_REPEAT_Y / ROAD_LEN)) % 1;
@@ -1183,19 +1308,6 @@ export class Paddy3DWorld {
       const wz = wrapLoopZ(p.slotZ, distance, LOOP_LENGTH, NEAR_CLIP_WRAP_Z);
       p.obj.position.set(p.baseX, p.baseY, wz);
     }
-
-    // 3. Sync instanced swaying 3D rice rows
-    const dummy = this.dummyObj;
-    for (let i = 0; i < this.riceSlots.length; i++) {
-      const s = this.riceSlots[i];
-      const wz = wrapLoopZ(s.slotZ, distance, LOOP_LENGTH, NEAR_CLIP_WRAP_Z);
-      dummy.position.set(s.x, s.y, wz);
-      dummy.rotation.set(0, s.rotY, 0);
-      dummy.scale.set(s.scaleX, s.scaleY, s.scaleX);
-      dummy.updateMatrix();
-      this.riceInstancedMesh.setMatrixAt(i, dummy.matrix);
-    }
-    this.riceInstancedMesh.instanceMatrix.needsUpdate = true;
 
     // 4. Sync 3D articulated Taiwanese schoolboys (`p1` & `p2`)
     updateSchoolboyRig(this.p1Rig, state.p1, state.p2, state, PLAYER_BASE_Z);
@@ -1275,6 +1387,8 @@ export class Paddy3DWorld {
       for (const t of set.disposables) t.dispose();
     }
 
+    this.riceInstancedMesh.dispose();
+    this.bloomPass?.dispose();
     this.composer?.dispose();
     this.composerRT?.dispose();
     this.envRT.dispose();

@@ -238,7 +238,7 @@ export const SCENES: Record<SceneId, SceneConfig> = {
     sideBgB: '#3F6212',
     accent: '#84CC16',
     isIndoor: false,
-    obstacles: ['pole', 'cart', 'cone'],
+    obstacles: ['cart', 'cone'], // Wired poles are permanent fixtures in paddyLayout.
     items: ['frog', 'slipper', 'leaf', 'paper'],
   },
   ditch: {

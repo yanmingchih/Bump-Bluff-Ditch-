@@ -7,6 +7,7 @@ import {
   computeLowSunDirection,
   computeWalkerPose3D,
   makeSeededRand,
+  solveWalkingLeg,
 } from './lowSunMath.ts';
 
 describe('Low Sun 3D golden-hour math & walker pose helpers', () => {
@@ -85,6 +86,23 @@ describe('Low Sun 3D golden-hour math & walker pose helpers', () => {
     });
     assert.ok(fall.bodyY < -0.1, 'Falling into paddy should dip character below road surface');
     assert.ok(Math.abs(fall.rollZ) > 0.7, 'Falling should topple character sideways');
+  });
+
+  it('keeps the support foot flat while the other knee bends through a stride', () => {
+    for (const crouch of [0, 0.5, 1]) {
+      for (let frame = 0; frame < 60; frame++) {
+        const phase = frame * Math.PI / 30;
+        const hipY = 0.31 - 0.032 * Math.sin(phase) ** 2 - 0.055 * crouch;
+        const { hip, knee, ankle } = solveWalkingLeg(phase, hipY, crouch);
+        const sole = hipY - 0.135 * (Math.cos(hip) + Math.cos(hip + knee)) - 0.041;
+        assert.ok(sole >= -1e-6 && sole <= 0.06201);
+        assert.ok(knee <= 0);
+        if (Math.cos(phase) <= 0 || crouch === 1) {
+          assert.ok(Math.abs(sole) < 1e-6);
+          assert.ok(Math.abs(hip + knee + ankle) < 1e-6);
+        }
+      }
+    }
   });
 
   it('produces deterministic seeded random sequences', () => {

@@ -1,3 +1,5 @@
+import { MUD_DURATION, MUD_IMPACT, mudPose } from './mudFall.ts';
+import { POLE_SLOTS, POLE_X, POLE_RADIUS, poleDepth, nearWiredPole } from './paddyLayout.ts';
 import {
   LAUGH_TAUNT_LINES,
   OBSTACLE_SPECS,
@@ -121,6 +123,7 @@ export interface WalkerState {
 export interface ObstacleEntity {
   id: number;
   kind: ObstacleKind;
+  poleSlot?: number;
   x: number;
   z: number; // spawns far at SPAWN_Z (142) and emerges smoothly from the horizon
   halfWidth: number;
@@ -143,6 +146,7 @@ export type SimEvent =
   | { type: 'bump'; actor: PlayerSlot; target: PlayerSlot; power: number; sneakCrit: boolean; x: number; z: number }
   | { type: 'clash'; x: number; z: number }
   | { type: 'hit_obstacle'; victim: PlayerSlot; attacker: PlayerSlot | null; kind: ObstacleKind; x: number; z: number; points: number; sneakCrit: boolean }
+  | { type: 'mud_impact'; victim: PlayerSlot; side: -1 | 1; x: number; z: number }
   | { type: 'fell_trap'; victim: PlayerSlot; attacker: PlayerSlot | null; trap: TrapKind; side: -1 | 1; x: number; z: number; points: number }
   | { type: 'taunt'; actor: PlayerSlot; text: string }
   | { type: 'trick'; actor: PlayerSlot; target: PlayerSlot; kind: TrickKind; side: -1 | 1 }
@@ -289,6 +293,16 @@ function placeRealisticObstacle(
   };
 }
 
+function syncWiredPoles(state: SimState): void {
+  if (state.sceneId !== 'paddy') return;
+  for (const ob of state.obstacles) {
+    if (ob.poleSlot === undefined) continue;
+    const depth = poleDepth(ob.poleSlot, state.distance);
+    if (depth > ob.z) ob.hitP1 = ob.hitP2 = false;
+    ob.z = depth;
+  }
+}
+
 function seedDistantLandmarks(sceneId: SceneId): ObstacleEntity[] {
   // Pre-populate 2 far-away realistic landmarks so the street/MRT corridor never starts barren
   // (at z >= 92, takes > 6 seconds to reach players — completely safe during opening)
@@ -296,10 +310,20 @@ function seedDistantLandmarks(sceneId: SceneId): ObstacleEntity[] {
   const firstKind = scene.obstacles[0];
   const secondKind = scene.obstacles[Math.min(1, scene.obstacles.length - 1)];
   const fixedRng = () => 0.5;
-  return [
+  const initial = [
     placeRealisticObstacle(1, firstKind, sceneId, 94, 1, fixedRng),
     placeRealisticObstacle(2, secondKind, sceneId, 134, -1, fixedRng),
   ];
+  if (sceneId === 'paddy') {
+    for (const poleSlot of POLE_SLOTS) {
+      initial.push({
+        id: initial.length + 1, kind: 'pole', poleSlot,
+        x: POLE_X, z: poleDepth(poleSlot, 0), halfWidth: POLE_RADIUS,
+        side: 1, zSpeedOffset: 0, hitP1: false, hitP2: false,
+      });
+    }
+  }
+  return initial;
 }
 
 export function createSimState(
@@ -351,19 +375,20 @@ function triggerSlapstickPause(
   fallSide: -1 | 1,
   rng: () => number
 ): void {
-  // If this hit ends the match, let checkGameOver resolve immediately without delaying gameover
-  if (victim.hp <= 0) return;
+  const mud = victim.fallType === 'paddy';
+  if (victim.hp <= 0 && !mud) return;
+  const duration = mud ? MUD_DURATION : SLAPSTICK_PAUSE_DURATION;
 
-  state.slapstickTimer = SLAPSTICK_PAUSE_DURATION;
-  victim.scrambleTimer = SLAPSTICK_PAUSE_DURATION;
+  state.slapstickTimer = Math.max(state.slapstickTimer, duration);
+  victim.scrambleTimer = duration;
   victim.scrambleSide = fallSide;
   victim.scrambleSwitchedLine = false;
-  victim.invulnTimer = Math.max(victim.invulnTimer, SLAPSTICK_PAUSE_DURATION + 0.72);
+  victim.invulnTimer = Math.max(victim.invulnTimer, duration + 0.72);
   victim.dashActiveTimer = 0;
   victim.charge = 0;
 
   // The other friend halts mid-stride and bursts out laughing!
-  laugher.laughTimer = SLAPSTICK_PAUSE_DURATION;
+  laugher.laughTimer = duration;
   laugher.dashActiveTimer = 0;
   laugher.charge = 0;
   laugher.aiTelegraphTimer = 0;
@@ -921,6 +946,14 @@ function checkRoadsideTraps(w: WalkerState, other: WalkerState, state: SimState,
   const limit = scene.roadHalfWidth;
 
   if (Math.abs(w.x) <= limit) return;
+  // A fast sideways shove can cross the shoulder in one tick. Stop at the
+  // post for the obstacle pass instead of awarding a simultaneous mud fall.
+  if (scene.id === 'paddy' && w.x > limit && state.obstacles.some(ob =>
+    ob.poleSlot !== undefined && Math.abs(ob.z - PLAYER_BASE_Z - w.zOffset) < 1.35
+  )) {
+    w.x = limit;
+    return;
+  }
   const side: -1 | 1 = w.x > 0 ? 1 : -1;
 
   const isFallTrap = scene.trap === 'bush' || scene.trap === 'paddy' || scene.trap === 'ditch';
@@ -953,6 +986,7 @@ function checkRoadsideTraps(w: WalkerState, other: WalkerState, state: SimState,
     w.muddyTimer = Math.max(w.muddyTimer, 2.2);
   }
   if (scene.trap === 'paddy') {
+    w.x = side * 0.86;
     w.muddyTimer = 8.5; // plastered in thick brown rice-paddy mud!
     w.wetTimer = Math.max(w.wetTimer, 5.0);
   }
@@ -1008,7 +1042,8 @@ function applyTrapPenalty(
   });
 
   if (isDeepFall) {
-    victim.fallTimer = 0.66;
+    victim.fallTimer = trap === 'paddy' ? MUD_DURATION : 0.66;
+    if (trap === 'paddy') setSpeech(victim, '欸欸欸等一下！', MUD_IMPACT);
     triggerSlapstickPause(state, victim, other, side, rng);
   }
 }
@@ -1024,7 +1059,8 @@ function spawnObstacles(state: SimState, dt: number, rng: () => number): void {
   state.spawnTimer = baseInterval * (0.85 + rng() * 0.35);
 
   const kind = pick(scene.obstacles, rng);
-  const side: -1 | 1 = rng() < 0.5 ? -1 : 1;
+  let side: -1 | 1 = rng() < 0.5 ? -1 : 1;
+  if (state.sceneId === 'paddy' && nearWiredPole(SPAWN_Z, state.distance)) side = -1;
   const first = placeRealisticObstacle(state.nextObstacleId++, kind, state.sceneId, SPAWN_Z, side, rng);
   state.obstacles.push(first);
 
@@ -1040,6 +1076,7 @@ function spawnObstacles(state: SimState, dt: number, rng: () => number): void {
       oppSide,
       rng
     );
+    if (state.sceneId === 'paddy' && second.side === 1 && nearWiredPole(second.z, state.distance)) return;
     if (Math.abs(second.x - first.x) > first.halfWidth + second.halfWidth + 0.45) {
       state.obstacles.push(second);
     }
@@ -1116,6 +1153,8 @@ function checkObstacleCollisions(state: SimState, rng: () => number): void {
 
 function checkGameOver(state: SimState): void {
   if (state.finished) return;
+  // Let the last mud dive finish before the results panel covers it.
+  if (state.slapstickTimer > 0 && (state.p1.fallType === 'paddy' || state.p2.fallType === 'paddy')) return;
 
   if (state.mode === 'SOLO') {
     if (state.p1.hp <= 0) {
@@ -1174,15 +1213,26 @@ export function stepSim(
       if (w.laughTimer > 0) w.laughTimer = Math.max(0, w.laughTimer - dt);
       if (w.scrambleTimer > 0) {
         w.scrambleTimer = Math.max(0, w.scrambleTimer - dt);
-        if (w.scrambleTimer <= 0.62 && !w.scrambleSwitchedLine) {
+        if (w.scrambleTimer <= (w.fallType === 'paddy' ? 0.23 : 0.62) && !w.scrambleSwitchedLine) {
           w.scrambleSwitchedLine = true;
-          setSpeech(w, pick(SCRAMBLE_UP_LINES, rng), 1.55);
+          setSpeech(w, w.fallType === 'paddy' ? '誰把青蛙黏我頭上？！' : pick(SCRAMBLE_UP_LINES, rng), 1.55);
           w.squashX = 0.86;
           w.squashY = 1.15;
         }
       }
       if (w.fallTimer > 0) {
-        w.fallTimer = Math.max(0, w.fallTimer - dt);
+        const previous = w.fallTimer;
+        w.fallTimer = Math.max(0, previous - dt);
+        if (w.fallType === 'paddy') {
+          const pose = mudPose(w.fallTimer, w.fallSide);
+          w.x = pose.x;
+          // Keep a close-up fall inside the portrait frame.
+          w.zOffset = Math.max(w.zOffset, -Z_LIMIT + (Z_LIMIT + 0.8) * pose.stuck);
+          if (previous > MUD_DURATION - MUD_IMPACT && pose.t >= MUD_IMPACT) {
+            state.events.push({type: 'mud_impact', victim: w.id, x: w.x, side: w.fallSide, z: PLAYER_BASE_Z + w.zOffset});
+            setSpeech(w, '咕嚕咕嚕⋯', 0.55);
+          }
+        }
         if (w.fallTimer === 0) {
           // Clamber out of bush / rice paddy / ditch onto the edge of the path to dust off
           w.x = w.fallSide * (scene.roadHalfWidth * 0.56);
@@ -1210,6 +1260,7 @@ export function stepSim(
         w.zOffset = clamp(w.zOffset + w.vz * dt, -Z_LIMIT, Z_LIMIT);
       }
     }
+    if (state.slapstickTimer === 0) checkGameOver(state);
     return;
   }
 
@@ -1217,6 +1268,7 @@ export function stepSim(
   // Relaxed walking pace that gradually warms up into a brisk stroll
   state.speed = Math.min(20.5, 13.5 + state.elapsed * 0.065);
   state.distance += state.speed * dt;
+  syncWiredPoles(state);
 
   if (state.decoy) {
     state.decoy.timer -= dt;
@@ -1240,6 +1292,10 @@ export function stepSim(
   let writeIdx = 0;
   for (let i = 0; i < state.obstacles.length; i++) {
     const ob = state.obstacles[i];
+    if (ob.poleSlot !== undefined) {
+      state.obstacles[writeIdx++] = ob;
+      continue;
+    }
     ob.z -= Math.max(4, state.speed + ob.zSpeedOffset) * dt;
     if (ob.z > 2) {
       state.obstacles[writeIdx++] = ob;
@@ -1258,6 +1314,7 @@ export function stepPreview(state: SimState, rawDt: number): void {
   state.elapsed += dt;
   const previewSpeed = 8.5;
   state.distance += previewSpeed * dt;
+  syncWiredPoles(state);
   state.p1.x = -0.26 + Math.sin(state.elapsed * 1.1) * 0.05;
   state.p2.x = 0.26 + Math.cos(state.elapsed * 1.05) * 0.05;
   state.p1.zOffset = 6.2 + Math.sin(state.elapsed * 0.8) * 0.14;
@@ -1265,6 +1322,7 @@ export function stepPreview(state: SimState, rawDt: number): void {
 
   for (let i = 0; i < state.obstacles.length; i++) {
     const ob = state.obstacles[i];
+    if (ob.poleSlot !== undefined) continue;
     ob.z -= previewSpeed * dt;
     if (ob.z < 5) {
       ob.z += 120;

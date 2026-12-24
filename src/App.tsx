@@ -454,6 +454,8 @@ export default function App() {
     let rafId = 0;
     let lastTs = performance.now();
     let titleAcc = 0;
+    let drawBudget = 0;
+    let drawDt = 0;
     let hidden = document.hidden;
 
     const tick = (now: number) => {
@@ -517,6 +519,16 @@ export default function App() {
         }
       }
 
+      // Pace both the HUD and WebGL together, after input and simulation.
+      drawDt += rawDt;
+      if (world3D?.economy) {
+        const interval = 1 / 30;
+        drawBudget += rawDt;
+        if (drawBudget + 0.0001 < interval) return;
+        drawBudget = Math.min(drawBudget - interval, interval);
+      } else {
+        drawBudget = 0;
+      }
       const gestureCue: GestureCue | undefined =
         ptr.id !== null
           ? {
@@ -529,7 +541,8 @@ export default function App() {
             }
           : undefined;
 
-      renderer.render(simRef.current, rawDt, localSlotRef.current, gestureCue, use3DPaddy);
+      renderer.render(simRef.current, drawDt, localSlotRef.current, gestureCue, use3DPaddy);
+      drawDt = 0;
       if (world3D) {
         world3D.syncMetrics(renderer.getCameraMetrics('paddy'));
         const sh = renderer.getLastShake();

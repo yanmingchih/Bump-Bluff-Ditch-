@@ -1,3 +1,4 @@
+import { mudPose } from './mudFall.ts';
 /**
  * Pure math, sun-vector, and character-pose helpers for the Low Sun 3D golden-hour scene.
  * Kept Three.js-free so Node `node:test` can verify kinematics and lighting invariants directly.
@@ -40,12 +41,12 @@ export function computeLowSunDirection(azimuthDeg = 14, elevationDeg = 8.5): Vec
 /** Canonical Taiwan golden-hour Low Sun lighting & atmosphere preset. */
 export const LOW_SUN_PALETTE: LowSunPalette = {
   sunDir: computeLowSunDirection(11, 7.2),
-  fogHex: 0xc97b4b,
-  fogDensity: 0.0092,
-  sunLightHex: 0xff9e44,
+  fogHex: 0xa8a9a1,
+  fogDensity: 0.011,
+  sunLightHex: 0xffca87,
   rimLightHex: 0xffc670,
-  hemiSkyHex: 0x3b5c8a,
-  hemiGroundHex: 0x2c1e15,
+  hemiSkyHex: 0x91bce4,
+  hemiGroundHex: 0x6a5642,
 };
 
 /**
@@ -101,12 +102,17 @@ export function computeWalkerPose3D(input: WalkerPoseInput): WalkerPose3D {
   const walking = !isFalling && !isScrambling && !isLaughing && input.slapstickTimer <= 0;
 
   if (isFalling) {
-    const sink =
-      input.fallType === 'paddy'
-        ? -0.18
-        : input.fallType === 'ditch'
-          ? -0.24
-          : -0.05;
+    if (input.fallType === 'paddy') {
+      const m = mudPose(input.fallTimer, input.fallSide);
+      return {
+        bodyY: m.y - 0.31, pitchX: -0.16*m.land, yawY: m.panic*0.25, rollZ: m.roll,
+        leftLegRotX: m.kick*0.68 + m.jump*0.7, rightLegRotX: -m.kick*0.68 - m.jump*0.7,
+        leftArmRotX: 1.4*m.panic - m.stuck, rightArmRotX: -1.4*m.panic + m.stuck,
+        rightArmRotZ: 1.45 + 0.8*m.panic - 0.85*m.stuck - 1.38*Math.min(1, Math.max(0, (m.t - 1.47)/0.28)),
+        crouchFactor: 0,
+      };
+    }
+    const sink = input.fallType === 'ditch' ? -0.24 : -0.05;
     const flail = Math.sin(input.elapsed * 18) * 0.35;
     return {
       bodyY: sink,
@@ -173,14 +179,15 @@ export function computeWalkerPose3D(input: WalkerPoseInput): WalkerPose3D {
 
   const stridePhase = input.distance * 0.45 + phaseOffset;
   const stride = walking ? Math.sin(stridePhase) : 0;
-  const bob = walking ? Math.abs(stride) * 0.024 : 0;
+  // The pelvis is highest when passing over the planted foot.
+  const bob = -0.032 * stride * stride;
   const crouch = Math.max(0, Math.min(1, input.charge));
   const leanRoll = Math.max(-0.34, Math.min(0.34, -input.vx * 0.095));
   const yawTurn = Math.max(-0.28, Math.min(0.28, -input.vx * 0.075));
 
   return {
     bodyY: bob - crouch * 0.055,
-    pitchX: 0.05 + crouch * 0.22,
+    pitchX: -0.06 + crouch * 0.22,
     rollZ: leanRoll + stride * 0.03,
     yawY: yawTurn,
     leftLegRotX: stride * 0.56,
@@ -190,6 +197,19 @@ export function computeWalkerPose3D(input: WalkerPoseInput): WalkerPose3D {
     rightArmRotZ: crouch * 0.22,
     crouchFactor: crouch,
   };
+}
+
+/** Two equal leg segments, with +X rotation moving the thigh toward -Z.
+ * A planted sneaker stays flat while the other clears the road. */
+export function solveWalkingLeg(phase: number, hipY: number, crouch: number) {
+  const swing = Math.max(0, Math.cos(phase));
+  const lift = 0.062 * swing * swing * (1 - crouch);
+  const forward = 0.116 * Math.sin(phase) * (1 - 0.8 * crouch);
+  const down = hipY - 0.041 - lift;
+  const bend = Math.acos(Math.min(1, Math.hypot(forward, down) / 0.27));
+  const hip = Math.atan2(forward, down) + bend;
+  const knee = -2 * bend;
+  return { hip, knee, ankle: -hip - knee - lift * 4 };
 }
 
 /** Deterministic fast Mulberry32 PRNG for countryside scenery layout. */
